@@ -142,7 +142,8 @@ jobs:
                       }
                   }
 
-                  // digital time
+                  // digital time (app only; widget uses live TextClock views)
+                  if (!widget) {
                   float ts = widget ? r * 0.26f : r * 0.30f;
                   float ty = widget ? cy + r * 0.55f : cy + r + ts * 1.3f;
                   boolean is24 = p.is24();
@@ -174,12 +175,14 @@ jobs:
                       txt(c, d, cx, ty + ts * 0.6f, tp, widget ? 0xFF222222 : pal[4], widget);
                   }
 
+                  }
+
                   // analog hands
                   float mins = M + S / 60f;
                   float hrs = (H % 12) + mins / 60f;
                   hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.07f, pal[4], r);
                   hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.045f, pal[4], r);
-                  if (p.showSec()) hand(c, pt, cx, cy, S * 6, r * 0.76f, r * 0.015f, pal[5], r);
+                  if (!widget && p.showSec()) hand(c, pt, cx, cy, S * 6, r * 0.76f, r * 0.015f, pal[5], r);
                   pt.setStyle(Paint.Style.FILL);
                   pt.setColor(pal[5]);
                   c.drawCircle(cx, cy, r * 0.05f, pt);
@@ -217,8 +220,10 @@ jobs:
           import android.content.Intent;
           import android.graphics.Bitmap;
           import android.graphics.Canvas;
-          import android.os.PowerManager;
+          import android.view.View;
           import android.widget.RemoteViews;
+          import java.util.Locale;
+          import java.util.TimeZone;
 
           public class ClockWidget extends AppWidgetProvider {
               static final String NEXT = "com.clock3d.app.NEXT", PREV = "com.clock3d.app.PREV", TICK = "com.clock3d.app.TICK";
@@ -242,33 +247,62 @@ jobs:
                   return PendingIntent.getBroadcast(c, code, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
               }
 
+              static void fmt(RemoteViews rv, int id, String f) {
+                  rv.setCharSequence(id, "setFormat12Hour", f);
+                  rv.setCharSequence(id, "setFormat24Hour", f);
+              }
+
+              // timezone id = device offset + user time adjustment (digits tick live inside TextClock)
+              static String tzId(int adjustMin) {
+                  int off = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000 + adjustMin;
+                  int a = Math.min(Math.abs(off), 23 * 60 + 59);
+                  return String.format(Locale.US, "GMT%s%02d:%02d", off < 0 ? "-" : "+", a / 60, a % 60);
+              }
+
               public static void refresh(Context c) {
                   AppWidgetManager m = AppWidgetManager.getInstance(c);
                   int[] ids = m.getAppWidgetIds(new ComponentName(c, ClockWidget.class));
                   if (ids.length == 0) return;
                   Prefs p = new Prefs(c);
-                  Bitmap b = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888); // transparent background
-                  ClockRenderer.draw(new Canvas(b), 400, 400, p.face(), true, p);
+                  Bitmap b = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888); // transparent background
+                  ClockRenderer.draw(new Canvas(b), 300, 300, p.face(), true, p);
                   RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
                   rv.setImageViewBitmap(R.id.img, b);
+
+                  boolean is24 = p.is24();
+                  fmt(rv, R.id.hh, is24 ? "HH" : "hh");
+                  fmt(rv, R.id.mm, "mm");
+                  fmt(rv, R.id.ss, "ss");
+                  fmt(rv, R.id.ap, "a");
+                  fmt(rv, R.id.dt, "EEE, dd MMM yyyy");
+                  String tz = tzId(p.offset());
+                  int[] tcs = {R.id.hh, R.id.mm, R.id.ss, R.id.ap, R.id.dt};
+                  for (int id : tcs) rv.setString(id, "setTimeZone", tz);
+                  rv.setViewVisibility(R.id.ss, p.showSec() ? View.VISIBLE : View.GONE);
+                  rv.setViewVisibility(R.id.c2, p.showSec() ? View.VISIBLE : View.GONE);
+                  rv.setViewVisibility(R.id.ap, is24 ? View.GONE : View.VISIBLE);
+                  rv.setViewVisibility(R.id.dt, p.showDate() ? View.VISIBLE : View.GONE);
+
                   rv.setOnClickPendingIntent(R.id.prev, pi(c, PREV, 1));
                   rv.setOnClickPendingIntent(R.id.next, pi(c, NEXT, 2));
-                  rv.setOnClickPendingIntent(R.id.img, PendingIntent.getActivity(c, 3,
-                      new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+                  PendingIntent open = PendingIntent.getActivity(c, 3, new Intent(c, MainActivity.class),
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  rv.setOnClickPendingIntent(R.id.img, open);
+                  rv.setOnClickPendingIntent(R.id.dt, open);
                   m.updateAppWidget(ids, rv);
-                  schedule(c, p);
+                  schedule(c);
               }
 
-              static void schedule(Context c, Prefs p) {
+              // redraw analog hands once a minute (seconds tick live by themselves)
+              static void schedule(Context c) {
                   AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-                  PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
                   long now = System.currentTimeMillis();
-                  long d = (pm.isInteractive() && p.showSec()) ? 1000 : 60000 - (now % 60000) + 200;
+                  long at = now + 60000 - (now % 60000) + 300;
                   PendingIntent pi = pi(c, TICK, 9);
                   try {
-                      am.setExactAndAllowWhileIdle(AlarmManager.RTC, now + d, pi);
+                      am.setExactAndAllowWhileIdle(AlarmManager.RTC, at, pi);
                   } catch (SecurityException e) {
-                      am.set(AlarmManager.RTC, now + d, pi);
+                      am.set(AlarmManager.RTC, at, pi);
                   }
               }
           }
@@ -413,19 +447,50 @@ jobs:
           mkdir -p proj/app/src/main/res/layout
           cat > proj/app/src/main/res/layout/widget.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent">
-              <ImageView android:id="@+id/img" android:layout_width="match_parent"
-                  android:layout_height="match_parent" android:scaleType="fitCenter"/>
-              <TextView android:id="@+id/prev" android:layout_width="40dp" android:layout_height="wrap_content"
-                  android:layout_gravity="start|center_vertical" android:gravity="center" android:text="‹"
-                  android:textSize="36sp" android:textColor="#FFFFFFFF" android:shadowColor="#FF000000"
-                  android:shadowRadius="6" android:shadowDx="1" android:shadowDy="1"/>
-              <TextView android:id="@+id/next" android:layout_width="40dp" android:layout_height="wrap_content"
-                  android:layout_gravity="end|center_vertical" android:gravity="center" android:text="›"
-                  android:textSize="36sp" android:textColor="#FFFFFFFF" android:shadowColor="#FF000000"
-                  android:shadowRadius="6" android:shadowDx="1" android:shadowDy="1"/>
-          </FrameLayout>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/root"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:orientation="horizontal" android:gravity="center_vertical">
+              <ImageView android:id="@+id/img" android:layout_width="0dp" android:layout_height="match_parent"
+                  android:layout_weight="1" android:scaleType="fitCenter" android:padding="2dp"/>
+              <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+                  android:layout_weight="1.2" android:orientation="vertical" android:gravity="center">
+                  <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical">
+                      <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textSize="22sp" android:textStyle="bold" android:textColor="#FFFF1744"
+                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="hh" android:format24Hour="hh"/>
+                      <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:text=":" android:textSize="22sp" android:textStyle="bold" android:textColor="#FF666666"
+                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
+                      <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textSize="22sp" android:textStyle="bold" android:textColor="#FF00C853"
+                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="mm" android:format24Hour="mm"/>
+                      <TextView android:id="@+id/c2" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:text=":" android:textSize="22sp" android:textStyle="bold" android:textColor="#FF666666"
+                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
+                      <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textSize="22sp" android:textStyle="bold" android:textColor="#FF000000"
+                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="ss" android:format24Hour="ss"/>
+                      <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:paddingLeft="3dp" android:textSize="10sp" android:textStyle="bold" android:textColor="#FF444444"
+                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="a" android:format24Hour="a"/>
+                  </LinearLayout>
+                  <TextClock android:id="@+id/dt" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textSize="12sp" android:textStyle="bold" android:textColor="#FF2979FF"
+                      android:shadowColor="#CCFFFFFF" android:shadowRadius="4"
+                      android:format12Hour="EEE, dd MMM yyyy" android:format24Hour="EEE, dd MMM yyyy"/>
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:layout_marginTop="2dp">
+                      <TextView android:id="@+id/prev" android:layout_width="0dp" android:layout_height="wrap_content"
+                          android:layout_weight="1" android:gravity="center" android:text="‹" android:textSize="28sp"
+                          android:textColor="#FFFFFFFF" android:shadowColor="#FF000000" android:shadowRadius="6"/>
+                      <TextView android:id="@+id/next" android:layout_width="0dp" android:layout_height="wrap_content"
+                          android:layout_weight="1" android:gravity="center" android:text="›" android:textSize="28sp"
+                          android:textColor="#FFFFFFFF" android:shadowColor="#FF000000" android:shadowRadius="6"/>
+                  </LinearLayout>
+              </LinearLayout>
+          </LinearLayout>
           EOF
           mkdir -p proj/app/src/main/res/values
           cat > proj/app/src/main/res/values/strings.xml <<'EOF'
@@ -435,9 +500,9 @@ jobs:
           cat > proj/app/src/main/res/xml/clock_widget_info.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="180dp" android:minHeight="180dp"
-              android:minResizeWidth="110dp" android:minResizeHeight="110dp"
-              android:targetCellWidth="3" android:targetCellHeight="3"
+              android:minWidth="180dp" android:minHeight="110dp"
+              android:minResizeWidth="110dp" android:minResizeHeight="80dp"
+              android:targetCellWidth="3" android:targetCellHeight="2"
               android:updatePeriodMillis="0"
               android:initialLayout="@layout/widget"
               android:resizeMode="horizontal|vertical"
