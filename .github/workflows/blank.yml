@@ -1,0 +1,469 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate project files
+        run: |
+          mkdir -p proj/app
+          cat > proj/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.clock3d.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.clock3d.app'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main
+          cat > proj/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+              <application android:label="@string/app_name" android:allowBackup="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".SettingsActivity" android:exported="false"/>
+                  <receiver android:name=".ClockWidget" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                      </intent-filter>
+                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/clock_widget_info"/>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/ClockRenderer.java <<'EOF'
+          package com.clock3d.app;
+          import android.graphics.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          public class ClockRenderer {
+              public static final String[] NAMES = {"Neon Blue", "Royal Gold", "Emerald", "Crimson", "Steel Silver"};
+              // rimLight, rimDark, dialCenter, dialEdge, hands, accent
+              static final int[][] P = {
+                  {0xFF7FE9FF, 0xFF0A4A8C, 0xFF1B2A4A, 0xFF050B18, 0xFFBFF3FF, 0xFF00E5FF},
+                  {0xFFFFE9A0, 0xFF8A5A00, 0xFF3A2A10, 0xFF120C03, 0xFFFFE08A, 0xFFFFB300},
+                  {0xFFA5FFD0, 0xFF05603A, 0xFF0F3B2C, 0xFF031510, 0xFFC8FFE6, 0xFF00E676},
+                  {0xFFFF9A9A, 0xFF7A0010, 0xFF4A1018, 0xFF180306, 0xFFFFD0D0, 0xFFFF1744},
+                  {0xFFFFFFFF, 0xFF4A5560, 0xFF3C4650, 0xFF12171C, 0xFFEEF3F8, 0xFF90A4AE}};
+
+              static void txt(Canvas c, String s, float x, float y, Paint tp, int fill, boolean outline) {
+                  if (outline) {
+                      tp.setStyle(Paint.Style.STROKE);
+                      tp.setStrokeWidth(tp.getTextSize() * 0.09f);
+                      tp.setColor(0xCCFFFFFF);
+                      c.drawText(s, x, y, tp);
+                  }
+                  tp.setStyle(Paint.Style.FILL);
+                  tp.setColor(fill);
+                  c.drawText(s, x, y, tp);
+              }
+
+              static void hand(Canvas c, Paint pt, float cx, float cy, float deg, float len, float wd, int col, float r) {
+                  double a = Math.toRadians(deg);
+                  pt.setStyle(Paint.Style.STROKE);
+                  pt.setStrokeCap(Paint.Cap.ROUND);
+                  pt.setStrokeWidth(wd);
+                  pt.setColor(col);
+                  pt.setShadowLayer(r * 0.03f, r * 0.015f, r * 0.02f, 0x99000000);
+                  c.drawLine(cx, cy, cx + (float) Math.sin(a) * len, cy - (float) Math.cos(a) * len, pt);
+                  pt.clearShadowLayer();
+              }
+
+              public static void draw(Canvas c, float w, float h, int face, boolean widget, Prefs p) {
+                  int[] pal = P[((face % 5) + 5) % 5];
+                  Calendar cal = Calendar.getInstance();
+                  cal.add(Calendar.MINUTE, p.offset());
+                  int H = cal.get(Calendar.HOUR_OF_DAY), M = cal.get(Calendar.MINUTE), S = cal.get(Calendar.SECOND);
+                  float r, cx = w / 2f, cy;
+                  if (widget) { r = Math.min(w, h) / 2f * 0.92f; cy = h / 2f; }
+                  else { r = Math.min(w / 2f * 0.92f, h * 0.36f); cy = h * 0.40f; }
+                  Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                  if (!widget) { // dial background only in app; widget stays transparent
+                      pt.setStyle(Paint.Style.FILL);
+                      pt.setShader(new RadialGradient(cx - r * 0.3f, cy - r * 0.3f, r * 1.3f, pal[2], pal[3], Shader.TileMode.CLAMP));
+                      c.drawCircle(cx, cy, r, pt);
+                      pt.setShader(null);
+                  }
+                  // 3D rim
+                  pt.setStyle(Paint.Style.STROKE);
+                  pt.setStrokeWidth(r * 0.09f);
+                  pt.setShader(new LinearGradient(cx - r, cy - r, cx + r, cy + r, pal[0], pal[1], Shader.TileMode.CLAMP));
+                  pt.setShadowLayer(r * 0.05f, r * 0.02f, r * 0.04f, 0xAA000000);
+                  c.drawCircle(cx, cy, r, pt);
+                  pt.setShader(null);
+                  pt.clearShadowLayer();
+                  pt.setStrokeWidth(r * 0.012f);
+                  pt.setColor(0x66FFFFFF);
+                  c.drawCircle(cx, cy, r * 0.93f, pt);
+
+                  // ticks
+                  pt.setStrokeCap(Paint.Cap.ROUND);
+                  for (int i = 0; i < 60; i++) {
+                      boolean big = i % 5 == 0;
+                      pt.setColor(big ? pal[4] : ((pal[4] & 0x00FFFFFF) | 0x88000000));
+                      pt.setStrokeWidth(big ? r * 0.03f : r * 0.012f);
+                      double a = Math.toRadians(i * 6);
+                      float r1 = r * (big ? 0.80f : 0.85f), r2 = r * 0.89f;
+                      c.drawLine(cx + (float) Math.sin(a) * r1, cy - (float) Math.cos(a) * r1,
+                                 cx + (float) Math.sin(a) * r2, cy - (float) Math.cos(a) * r2, pt);
+                  }
+                  Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  tp.setTypeface(Typeface.DEFAULT_BOLD);
+                  if (!widget) {
+                      tp.setTextAlign(Paint.Align.CENTER);
+                      tp.setTextSize(r * 0.14f);
+                      for (int i = 1; i <= 12; i++) {
+                          double a = Math.toRadians(i * 30);
+                          float x = cx + (float) Math.sin(a) * r * 0.68f;
+                          float y = cy - (float) Math.cos(a) * r * 0.68f + tp.getTextSize() * 0.35f;
+                          txt(c, String.valueOf(i), x, y, tp, pal[4], false);
+                      }
+                  }
+
+                  // digital time
+                  float ts = widget ? r * 0.26f : r * 0.30f;
+                  float ty = widget ? cy + r * 0.55f : cy + r + ts * 1.3f;
+                  boolean is24 = p.is24();
+                  int hh = is24 ? H : ((H % 12 == 0) ? 12 : H % 12);
+                  List<String> parts = new ArrayList<>();
+                  List<Integer> cols = new ArrayList<>();
+                  List<Float> sizes = new ArrayList<>();
+                  parts.add(String.format(Locale.US, "%02d", hh)); cols.add(widget ? 0xFFFF1744 : pal[4]); sizes.add(ts);
+                  parts.add(":"); cols.add(widget ? 0xFF666666 : pal[5]); sizes.add(ts);
+                  parts.add(String.format(Locale.US, "%02d", M)); cols.add(widget ? 0xFF00C853 : pal[4]); sizes.add(ts);
+                  if (p.showSec()) {
+                      parts.add(":"); cols.add(widget ? 0xFF666666 : pal[5]); sizes.add(ts);
+                      parts.add(String.format(Locale.US, "%02d", S)); cols.add(widget ? 0xFF000000 : pal[5]); sizes.add(ts);
+                  }
+                  if (!is24) { parts.add(H < 12 ? " AM" : " PM"); cols.add(widget ? 0xFF444444 : pal[5]); sizes.add(ts * 0.4f); }
+                  tp.setTextAlign(Paint.Align.LEFT);
+                  float total = 0;
+                  for (int i = 0; i < parts.size(); i++) { tp.setTextSize(sizes.get(i)); total += tp.measureText(parts.get(i)); }
+                  float x = cx - total / 2f;
+                  for (int i = 0; i < parts.size(); i++) {
+                      tp.setTextSize(sizes.get(i));
+                      txt(c, parts.get(i), x, ty, tp, cols.get(i), widget);
+                      x += tp.measureText(parts.get(i));
+                  }
+                  if (p.showDate()) {
+                      tp.setTextAlign(Paint.Align.CENTER);
+                      tp.setTextSize(ts * 0.42f);
+                      String d = new SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault()).format(cal.getTime());
+                      txt(c, d, cx, ty + ts * 0.6f, tp, widget ? 0xFF222222 : pal[4], widget);
+                  }
+
+                  // analog hands
+                  float mins = M + S / 60f;
+                  float hrs = (H % 12) + mins / 60f;
+                  hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.07f, pal[4], r);
+                  hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.045f, pal[4], r);
+                  if (p.showSec()) hand(c, pt, cx, cy, S * 6, r * 0.76f, r * 0.015f, pal[5], r);
+                  pt.setStyle(Paint.Style.FILL);
+                  pt.setColor(pal[5]);
+                  c.drawCircle(cx, cy, r * 0.05f, pt);
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/ClockView.java <<'EOF'
+          package com.clock3d.app;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.view.View;
+          public class ClockView extends View {
+              private final Prefs prefs;
+              public ClockView(Context c) {
+                  super(c);
+                  prefs = new Prefs(c);
+                  setLayerType(LAYER_TYPE_SOFTWARE, null);
+              }
+              @Override protected void onDraw(Canvas canvas) {
+                  ClockRenderer.draw(canvas, getWidth(), getHeight(), prefs.face(), false, prefs);
+                  postInvalidateDelayed(200);
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/ClockWidget.java <<'EOF'
+          package com.clock3d.app;
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.appwidget.AppWidgetManager;
+          import android.appwidget.AppWidgetProvider;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.os.PowerManager;
+          import android.widget.RemoteViews;
+
+          public class ClockWidget extends AppWidgetProvider {
+              static final String NEXT = "com.clock3d.app.NEXT", PREV = "com.clock3d.app.PREV", TICK = "com.clock3d.app.TICK";
+
+              @Override public void onReceive(Context c, Intent i) {
+                  String a = i.getAction();
+                  if (NEXT.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() + 1); refresh(c); return; }
+                  if (PREV.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() - 1); refresh(c); return; }
+                  if (TICK.equals(a)) { refresh(c); return; }
+                  super.onReceive(c, i);
+              }
+
+              @Override public void onUpdate(Context c, AppWidgetManager m, int[] ids) { refresh(c); }
+              @Override public void onEnabled(Context c) { refresh(c); }
+              @Override public void onDisabled(Context c) {
+                  ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).cancel(pi(c, TICK, 9));
+              }
+
+              static PendingIntent pi(Context c, String a, int code) {
+                  Intent i = new Intent(c, ClockWidget.class).setAction(a);
+                  return PendingIntent.getBroadcast(c, code, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+              }
+
+              public static void refresh(Context c) {
+                  AppWidgetManager m = AppWidgetManager.getInstance(c);
+                  int[] ids = m.getAppWidgetIds(new ComponentName(c, ClockWidget.class));
+                  if (ids.length == 0) return;
+                  Prefs p = new Prefs(c);
+                  Bitmap b = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888); // transparent background
+                  ClockRenderer.draw(new Canvas(b), 400, 400, p.face(), true, p);
+                  RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
+                  rv.setImageViewBitmap(R.id.img, b);
+                  rv.setOnClickPendingIntent(R.id.prev, pi(c, PREV, 1));
+                  rv.setOnClickPendingIntent(R.id.next, pi(c, NEXT, 2));
+                  rv.setOnClickPendingIntent(R.id.img, PendingIntent.getActivity(c, 3,
+                      new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+                  m.updateAppWidget(ids, rv);
+                  schedule(c, p);
+              }
+
+              static void schedule(Context c, Prefs p) {
+                  AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                  PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+                  long now = System.currentTimeMillis();
+                  long d = (pm.isInteractive() && p.showSec()) ? 1000 : 60000 - (now % 60000) + 200;
+                  PendingIntent pi = pi(c, TICK, 9);
+                  try {
+                      am.setExactAndAllowWhileIdle(AlarmManager.RTC, now + d, pi);
+                  } catch (SecurityException e) {
+                      am.set(AlarmManager.RTC, now + d, pi);
+                  }
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/MainActivity.java <<'EOF'
+          package com.clock3d.app;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              Prefs p;
+              TextView name;
+
+              Button btn(String t) {
+                  Button b = new Button(this);
+                  b.setText(t);
+                  b.setAllCaps(false);
+                  b.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  return b;
+              }
+
+              @Override protected void onCreate(Bundle s) {
+                  super.onCreate(s);
+                  p = new Prefs(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFF0B0F1A);
+                  root.setPadding(16, 48, 16, 24);
+                  name = new TextView(this);
+                  name.setTextColor(Color.WHITE);
+                  name.setTextSize(20);
+                  name.setGravity(Gravity.CENTER);
+                  root.addView(name);
+                  ClockView cv = new ClockView(this);
+                  root.addView(cv, new LinearLayout.LayoutParams(-1, 0, 1f));
+                  LinearLayout row = new LinearLayout(this);
+                  Button prev = btn("◀ Previous"), set = btn("⚙ Settings"), next = btn("Next ▶");
+                  row.addView(prev); row.addView(set); row.addView(next);
+                  root.addView(row);
+                  prev.setOnClickListener(v -> { p.setFace(p.face() - 1); upd(); });
+                  next.setOnClickListener(v -> { p.setFace(p.face() + 1); upd(); });
+                  set.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+                  setContentView(root);
+              }
+
+              void upd() {
+                  name.setText((p.face() + 1) + "/5  " + ClockRenderer.NAMES[p.face()]);
+                  ClockWidget.refresh(this);
+              }
+
+              @Override protected void onResume() { super.onResume(); upd(); }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/Prefs.java <<'EOF'
+          package com.clock3d.app;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          public class Prefs {
+              private final SharedPreferences sp;
+              public Prefs(Context c) { sp = c.getApplicationContext().getSharedPreferences("clock", 0); }
+              public int face() { return sp.getInt("face", 0); }
+              public void setFace(int f) { sp.edit().putInt("face", ((f % 5) + 5) % 5).apply(); }
+              public boolean is24() { return sp.getBoolean("is24", false); }
+              public void set24(boolean v) { sp.edit().putBoolean("is24", v).apply(); }
+              public boolean showSec() { return sp.getBoolean("sec", true); }
+              public void setShowSec(boolean v) { sp.edit().putBoolean("sec", v).apply(); }
+              public boolean showDate() { return sp.getBoolean("date", true); }
+              public void setShowDate(boolean v) { sp.edit().putBoolean("date", v).apply(); }
+              public int offset() { return sp.getInt("offset", 0); }
+              public void setOffset(int m) { sp.edit().putInt("offset", m).apply(); }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/SettingsActivity.java <<'EOF'
+          package com.clock3d.app;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.widget.*;
+
+          public class SettingsActivity extends Activity {
+              Prefs p;
+              TextView off;
+
+              Switch sw(String t, boolean v, CompoundButton.OnCheckedChangeListener l) {
+                  Switch s = new Switch(this);
+                  s.setText(t); s.setTextColor(0xFFFFFFFF); s.setTextSize(18);
+                  s.setChecked(v); s.setOnCheckedChangeListener(l);
+                  s.setPadding(0, 24, 0, 24);
+                  return s;
+              }
+
+              Button btn(String t, int delta) {
+                  Button b = new Button(this);
+                  b.setText(t); b.setAllCaps(false);
+                  b.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  b.setOnClickListener(v -> {
+                      p.setOffset(delta == 0 ? 0 : p.offset() + delta);
+                      showOff();
+                      ClockWidget.refresh(this);
+                  });
+                  return b;
+              }
+
+              void showOff() {
+                  int o = p.offset(), a = Math.abs(o);
+                  off.setText("Time adjustment: " + (o < 0 ? "-" : "+") + (a / 60) + "h " + (a % 60) + "m");
+              }
+
+              @Override protected void onCreate(Bundle s) {
+                  super.onCreate(s);
+                  p = new Prefs(this);
+                  ScrollView sv = new ScrollView(this);
+                  sv.setBackgroundColor(0xFF0B0F1A);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(48, 96, 48, 48);
+                  sv.addView(root);
+                  TextView title = new TextView(this);
+                  title.setText("Settings"); title.setTextSize(24); title.setTextColor(0xFFFFFFFF);
+                  root.addView(title);
+                  root.addView(sw("24-hour format", p.is24(), (v, on) -> { p.set24(on); ClockWidget.refresh(this); }));
+                  root.addView(sw("Show seconds", p.showSec(), (v, on) -> { p.setShowSec(on); ClockWidget.refresh(this); }));
+                  root.addView(sw("Show date", p.showDate(), (v, on) -> { p.setShowDate(on); ClockWidget.refresh(this); }));
+                  off = new TextView(this);
+                  off.setTextSize(18); off.setTextColor(0xFFFFFFFF); off.setPadding(0, 32, 0, 8);
+                  root.addView(off);
+                  LinearLayout r1 = new LinearLayout(this);
+                  r1.addView(btn("-1h", -60)); r1.addView(btn("+1h", 60));
+                  r1.addView(btn("-1m", -1)); r1.addView(btn("+1m", 1)); r1.addView(btn("Reset", 0));
+                  root.addView(r1);
+                  showOff();
+                  setContentView(sv);
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/res/layout
+          cat > proj/app/src/main/res/layout/widget.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent">
+              <ImageView android:id="@+id/img" android:layout_width="match_parent"
+                  android:layout_height="match_parent" android:scaleType="fitCenter"/>
+              <TextView android:id="@+id/prev" android:layout_width="40dp" android:layout_height="wrap_content"
+                  android:layout_gravity="start|center_vertical" android:gravity="center" android:text="‹"
+                  android:textSize="36sp" android:textColor="#FFFFFFFF" android:shadowColor="#FF000000"
+                  android:shadowRadius="6" android:shadowDx="1" android:shadowDy="1"/>
+              <TextView android:id="@+id/next" android:layout_width="40dp" android:layout_height="wrap_content"
+                  android:layout_gravity="end|center_vertical" android:gravity="center" android:text="›"
+                  android:textSize="36sp" android:textColor="#FFFFFFFF" android:shadowColor="#FF000000"
+                  android:shadowRadius="6" android:shadowDx="1" android:shadowDy="1"/>
+          </FrameLayout>
+          EOF
+          mkdir -p proj/app/src/main/res/values
+          cat > proj/app/src/main/res/values/strings.xml <<'EOF'
+          <resources><string name="app_name">3D Clock</string></resources>
+          EOF
+          mkdir -p proj/app/src/main/res/xml
+          cat > proj/app/src/main/res/xml/clock_widget_info.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp" android:minHeight="250dp"
+              android:updatePeriodMillis="0"
+              android:initialLayout="@layout/widget"
+              android:resizeMode="horizontal|vertical"
+              android:widgetCategory="home_screen"/>
+          EOF
+          cat > proj/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.2.2' apply false }
+          EOF
+          cat > proj/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+          cat > proj/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'Clock3D'
+          include ':app'
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.5
+      - name: Build
+        working-directory: proj
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clock3D-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
