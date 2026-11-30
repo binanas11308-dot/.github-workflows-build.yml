@@ -32,7 +32,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
-              <application android:label="@string/app_name" android:allowBackup="true"
+              <application android:icon="@drawable/ic_launcher" android:label="@string/app_name" android:allowBackup="true"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -444,6 +444,26 @@ jobs:
               }
           }
           EOF
+          mkdir -p proj/app/src/main/res/drawable
+          cat > proj/app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#FF1B2A4A"
+                  android:pathData="M24,4 H84 A20,20 0 0 1 104,24 V84 A20,20 0 0 1 84,104 H24 A20,20 0 0 1 4,84 V24 A20,20 0 0 1 24,4 Z"/>
+              <path android:fillColor="#FF050B18" android:strokeColor="#FF00E5FF" android:strokeWidth="6"
+                  android:pathData="M54,18 A36,36 0 1 1 53.99,18 Z"/>
+              <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M54,25 V31 M83,54 H77 M54,83 V77 M25,54 H31"/>
+              <path android:strokeColor="#FFBFF3FF" android:strokeWidth="5" android:strokeLineCap="round"
+                  android:pathData="M54,54 L43,47"/>
+              <path android:strokeColor="#FFBFF3FF" android:strokeWidth="4" android:strokeLineCap="round"
+                  android:pathData="M54,54 L54,31"/>
+              <path android:fillColor="#FFFF1744"
+                  android:pathData="M54,49 A5,5 0 1 1 53.99,49 Z"/>
+          </vector>
+          EOF
           mkdir -p proj/app/src/main/res/layout
           cat > proj/app/src/main/res/layout/widget.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -452,33 +472,35 @@ jobs:
               android:layout_width="match_parent" android:layout_height="match_parent"
               android:orientation="horizontal" android:gravity="center_vertical">
               <ImageView android:id="@+id/img" android:layout_width="0dp" android:layout_height="match_parent"
-                  android:layout_weight="1" android:scaleType="fitCenter" android:padding="2dp"/>
+                  android:layout_weight="0.9" android:scaleType="fitCenter" android:padding="2dp"/>
               <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                  android:layout_weight="1.2" android:orientation="vertical" android:gravity="center">
+                  android:layout_weight="1.4" android:orientation="vertical" android:gravity="center">
                   <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
                       android:orientation="horizontal" android:gravity="center_vertical">
                       <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="22sp" android:textStyle="bold" android:textColor="#FFFF1744"
+                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FFFF1744"
                           android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="hh" android:format24Hour="hh"/>
                       <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:text=":" android:textSize="22sp" android:textStyle="bold" android:textColor="#FF666666"
+                          android:text=":" android:textSize="26sp" android:textStyle="bold" android:textColor="#FF666666"
                           android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
                       <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="22sp" android:textStyle="bold" android:textColor="#FF00C853"
+                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FF00C853"
                           android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="mm" android:format24Hour="mm"/>
                       <TextView android:id="@+id/c2" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:text=":" android:textSize="22sp" android:textStyle="bold" android:textColor="#FF666666"
+                          android:text=":" android:textSize="26sp" android:textStyle="bold" android:textColor="#FF666666"
                           android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
                       <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="22sp" android:textStyle="bold" android:textColor="#FF000000"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="ss" android:format24Hour="ss"/>
+                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
+                          android:shadowColor="#CC000000" android:shadowRadius="4" android:format12Hour="ss" android:format24Hour="ss"/>
                       <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:paddingLeft="3dp" android:textSize="10sp" android:textStyle="bold" android:textColor="#FF444444"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="a" android:format24Hour="a"/>
+                          android:paddingLeft="3dp" android:textSize="11sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
+                          android:shadowColor="#CC000000" android:shadowRadius="4" android:format12Hour="a" android:format24Hour="a"/>
                   </LinearLayout>
-                  <TextClock android:id="@+id/dt" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textSize="12sp" android:textStyle="bold" android:textColor="#FF2979FF"
-                      android:shadowColor="#CCFFFFFF" android:shadowRadius="4"
+                  <TextClock android:id="@+id/dt" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:gravity="center" android:maxLines="1"
+                      android:textSize="14sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
+                      android:autoSizeTextType="uniform" android:autoSizeMinTextSize="9sp" android:autoSizeMaxTextSize="15sp"
+                      android:shadowColor="#CC000000" android:shadowRadius="4"
                       android:format12Hour="EEE, dd MMM yyyy" android:format24Hour="EEE, dd MMM yyyy"/>
                   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                       android:orientation="horizontal" android:layout_marginTop="2dp">
