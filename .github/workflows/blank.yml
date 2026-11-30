@@ -448,8 +448,8 @@ jobs:
           org.gradle.jvmargs=-Xmx2g
           EOF
           cat > proj/settings.gradle <<'EOF'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          pluginManagement { repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }; mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }; mavenCentral() } }
           rootProject.name = 'Clock3D'
           include ':app'
           EOF
@@ -460,9 +460,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: 8.5
-      - name: Build
+      - name: Build (retry on network errors)
         working-directory: proj
-        run: gradle assembleDebug --no-daemon
+        run: |
+          for i in 1 2 3 4; do
+            gradle assembleDebug --no-daemon && exit 0
+            echo "Build failed, retry $i after 45s"; sleep 45
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: Clock3D-apk
