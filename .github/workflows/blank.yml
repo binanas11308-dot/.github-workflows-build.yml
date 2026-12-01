@@ -32,6 +32,10 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+              <uses-permission android:name="android.permission.VIBRATE"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <application android:icon="@drawable/ic_launcher" android:label="@string/app_name" android:allowBackup="true"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
@@ -41,6 +45,17 @@ jobs:
                       </intent-filter>
                   </activity>
                   <activity android:name=".SettingsActivity" android:exported="false"/>
+                  <activity android:name=".AlarmsActivity" android:exported="false"/>
+                  <activity android:name=".AlarmRingActivity" android:exported="false"
+                      android:showWhenLocked="true" android:turnScreenOn="true"
+                      android:launchMode="singleTop" android:excludeFromRecents="true"/>
+                  <receiver android:name=".AlarmReceiver" android:exported="false"/>
+                  <receiver android:name=".BootReceiver" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                      </intent-filter>
+                  </receiver>
                   <receiver android:name=".ClockWidget" android:exported="true">
                       <intent-filter>
                           <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
@@ -49,6 +64,406 @@ jobs:
                   </receiver>
               </application>
           </manifest>
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/AlarmReceiver.java <<'EOF'
+          package com.clock3d.app;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.media.AudioAttributes;
+          import android.media.AudioManager;
+          import android.media.RingtoneManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import java.util.Locale;
+
+          public class AlarmReceiver extends BroadcastReceiver {
+              static final String RING = "com.clock3d.app.ALARM", STOP = "com.clock3d.app.STOP";
+
+              @Override public void onReceive(Context c, Intent in) {
+                  int idx = in.getIntExtra("idx", 0);
+                  if (STOP.equals(in.getAction())) {
+                      ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1000 + idx);
+                      return;
+                  }
+                  AlarmStore s = new AlarmStore(c);
+                  ring(c, idx, s);
+                  if (s.days(idx) == 0) s.setOn(idx, false); // one-time alarm
+                  else AlarmScheduler.apply(c, idx);          // repeat on next selected day
+              }
+
+              @SuppressWarnings("deprecation")
+              static void ring(Context c, int idx, AlarmStore s) {
+                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                  String ss = s.snd(idx);
+                  Uri snd = ss.isEmpty() ? RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) : Uri.parse(ss);
+                  if (snd == null) snd = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                  // a channel's sound cannot change later, so each alarm+sound gets its own channel id
+                  String chId = "alarm" + idx + "_" + (ss.isEmpty() ? "def" : String.valueOf(Math.abs(ss.hashCode())));
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      for (NotificationChannel old : nm.getNotificationChannels()) {
+                          String id = old.getId();
+                          if (id.startsWith("alarm" + idx + "_") && !id.equals(chId)) nm.deleteNotificationChannel(id);
+                      }
+                      NotificationChannel ch = new NotificationChannel(chId, "Alarm " + (idx + 1), NotificationManager.IMPORTANCE_HIGH);
+                      ch.setSound(snd, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+                      ch.enableVibration(true);
+                      nm.createNotificationChannel(ch);
+                  }
+                  Intent ri = new Intent(c, AlarmRingActivity.class).putExtra("idx", idx)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  PendingIntent rp = PendingIntent.getActivity(c, 200 + idx, ri,
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  Intent stop = new Intent(c, AlarmReceiver.class).setAction(STOP).putExtra("idx", idx);
+                  PendingIntent sp = PendingIntent.getBroadcast(c, 300 + idx, stop,
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                      ? new Notification.Builder(c, chId) : new Notification.Builder(c);
+                  b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                      .setContentTitle("Alarm " + (idx + 1))
+                      .setContentText(String.format(Locale.US, "%02d:%02d", s.hour(idx), s.min(idx)))
+                      .setContentIntent(rp)
+                      .setFullScreenIntent(rp, true)
+                      .setCategory(Notification.CATEGORY_ALARM)
+                      .setPriority(Notification.PRIORITY_MAX)
+                      .setAutoCancel(true)
+                      .addAction(0, "Stop", sp);
+                  if (Build.VERSION.SDK_INT < 26) {
+                      b.setSound(snd, AudioManager.STREAM_ALARM);
+                      b.setVibrate(new long[]{0, 600, 400, 600});
+                  }
+                  Notification n = b.build();
+                  n.flags |= Notification.FLAG_INSISTENT; // keep ringing until stopped
+                  nm.notify(1000 + idx, n);
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/AlarmRingActivity.java <<'EOF'
+          package com.clock3d.app;
+          import android.app.Activity;
+          import android.app.NotificationManager;
+          import android.content.Context;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.widget.*;
+
+          @SuppressWarnings("deprecation")
+          public class AlarmRingActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                      | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                      | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                      | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+                  final int idx = getIntent().getIntExtra("idx", 0);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER);
+                  root.setBackgroundColor(0xFF0B0F1A);
+                  TextView t1 = new TextView(this);
+                  t1.setText("Alarm " + (idx + 1));
+                  t1.setTextSize(24); t1.setTextColor(0xFF00E5FF); t1.setGravity(Gravity.CENTER);
+                  TextClock tc = new TextClock(this);
+                  tc.setFormat12Hour("hh:mm a"); tc.setFormat24Hour("HH:mm");
+                  tc.setTextSize(56); tc.setTextColor(0xFFFFFFFF); tc.setGravity(Gravity.CENTER);
+                  Button stop = new Button(this);
+                  stop.setText("Stop");
+                  stop.setTextSize(22);
+                  stop.setOnClickListener(v -> {
+                      ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1000 + idx);
+                      finish();
+                  });
+                  root.addView(t1);
+                  root.addView(tc);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                  lp.topMargin = 96;
+                  root.addView(stop, lp);
+                  setContentView(root);
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/AlarmScheduler.java <<'EOF'
+          package com.clock3d.app;
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import java.util.Calendar;
+
+          public class AlarmScheduler {
+              static final int[] CAL = {Calendar.FRIDAY, Calendar.SATURDAY, Calendar.SUNDAY, Calendar.MONDAY,
+                  Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY};
+
+              // next trigger time in millis, or -1. mask == 0 means one-time alarm
+              public static long next(int h, int m, int mask) {
+                  long now = System.currentTimeMillis();
+                  for (int add = 0; add <= 7; add++) {
+                      Calendar c = Calendar.getInstance();
+                      c.add(Calendar.DAY_OF_YEAR, add);
+                      c.set(Calendar.HOUR_OF_DAY, h);
+                      c.set(Calendar.MINUTE, m);
+                      c.set(Calendar.SECOND, 0);
+                      c.set(Calendar.MILLISECOND, 0);
+                      if (c.getTimeInMillis() <= now) continue;
+                      if (mask != 0) {
+                          int dow = c.get(Calendar.DAY_OF_WEEK);
+                          boolean ok = false;
+                          for (int k = 0; k < 7; k++) if (CAL[k] == dow && ((mask >> k) & 1) == 1) ok = true;
+                          if (!ok) continue;
+                      }
+                      return c.getTimeInMillis();
+                  }
+                  return -1;
+              }
+
+              static PendingIntent pi(Context c, int i) {
+                  Intent in = new Intent(c, AlarmReceiver.class).setAction(AlarmReceiver.RING).putExtra("idx", i);
+                  return PendingIntent.getBroadcast(c, i, in, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+              }
+
+              public static void apply(Context c, int i) {
+                  AlarmStore s = new AlarmStore(c);
+                  AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                  PendingIntent pi = pi(c, i);
+                  if (!s.on(i)) { am.cancel(pi); return; }
+                  long t = next(s.hour(i), s.min(i), s.days(i));
+                  if (t < 0) { am.cancel(pi); return; }
+                  PendingIntent show = PendingIntent.getActivity(c, 100 + i, new Intent(c, AlarmsActivity.class),
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  am.setAlarmClock(new AlarmManager.AlarmClockInfo(t, show), pi);
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/AlarmStore.java <<'EOF'
+          package com.clock3d.app;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          public class AlarmStore {
+              public static final int COUNT = 5;
+              private final SharedPreferences sp;
+              public AlarmStore(Context c) { sp = c.getApplicationContext().getSharedPreferences("alarms", 0); }
+              public boolean on(int i) { return sp.getBoolean("a" + i + "_on", false); }
+              public void setOn(int i, boolean v) { sp.edit().putBoolean("a" + i + "_on", v).apply(); }
+              public int hour(int i) { return sp.getInt("a" + i + "_h", 7); }
+              public int min(int i) { return sp.getInt("a" + i + "_m", 0); }
+              public void setTime(int i, int h, int m) { sp.edit().putInt("a" + i + "_h", h).putInt("a" + i + "_m", m).apply(); }
+              // chosen sound (uri string); empty = default alarm tone
+              public String snd(int i) { return sp.getString("a" + i + "_snd", ""); }
+              public void setSnd(int i, String v) { sp.edit().putString("a" + i + "_snd", v).apply(); }
+              // bit k = day k in order Fri, Sat, Sun, Mon, Tue, Wed, Thu
+              public int days(int i) { return sp.getInt("a" + i + "_d", 0); }
+              public void setDays(int i, int d) { sp.edit().putInt("a" + i + "_d", d).apply(); }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/AlarmsActivity.java <<'EOF'
+          package com.clock3d.app;
+          import android.app.Activity;
+          import android.app.TimePickerDialog;
+          import android.content.Intent;
+          import android.graphics.drawable.GradientDrawable;
+          import android.media.Ringtone;
+          import android.media.RingtoneManager;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.*;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public class AlarmsActivity extends Activity {
+              static final String[] D = {"Fri", "Sat", "Sun", "Mon", "Tue", "Wed", "Thu"};
+              AlarmStore s;
+              Prefs p;
+              LinearLayout root;
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              GradientDrawable bg(int col, int rad) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(col);
+                  g.setCornerRadius(dp(rad));
+                  return g;
+              }
+
+              String fmt(int h, int m) {
+                  if (p.is24()) return String.format(Locale.US, "%02d:%02d", h, m);
+                  int hh = (h % 12 == 0) ? 12 : h % 12;
+                  return String.format(Locale.US, "%02d:%02d %s", hh, m, h < 12 ? "AM" : "PM");
+              }
+
+              String toneName(int i) {
+                  String ss = s.snd(i);
+                  if (ss.isEmpty()) return "Default alarm tone";
+                  try {
+                      Ringtone r = RingtoneManager.getRingtone(this, Uri.parse(ss));
+                      if (r != null) return r.getTitle(this);
+                  } catch (Exception e) { }
+                  return "Custom tone";
+              }
+
+              void pick(int i) {
+                  Intent in = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL);
+                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Alarm " + (i + 1) + " sound");
+                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+                  Uri def = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                  String ss = s.snd(i);
+                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, def);
+                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, ss.isEmpty() ? def : Uri.parse(ss));
+                  startActivityForResult(in, 500 + i);
+              }
+
+              @SuppressWarnings("deprecation")
+              @Override protected void onActivityResult(int rc, int res, Intent d) {
+                  super.onActivityResult(rc, res, d);
+                  if (res == RESULT_OK && d != null && rc >= 500 && rc < 500 + AlarmStore.COUNT) {
+                      Uri u = d.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+                      s.setSnd(rc - 500, u == null ? "" : u.toString());
+                      build();
+                  }
+              }
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  s = new AlarmStore(this);
+                  p = new Prefs(this);
+                  ScrollView sv = new ScrollView(this);
+                  sv.setBackgroundColor(0xFF0B0F1A);
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(14), dp(40), dp(14), dp(24));
+                  sv.addView(root);
+                  setContentView(sv);
+                  build();
+              }
+
+              void build() {
+                  root.removeAllViews();
+                  TextView t = new TextView(this);
+                  t.setText("Alarms");
+                  t.setTextSize(24);
+                  t.setTextColor(0xFFFFFFFF);
+                  t.setPadding(0, 0, 0, dp(12));
+                  root.addView(t);
+                  for (int i = 0; i < AlarmStore.COUNT; i++) root.addView(card(i));
+              }
+
+              View card(final int i) {
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(16), dp(14), dp(16), dp(14));
+                  card.setBackground(bg(0xFF151B2B, 16));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                  lp.bottomMargin = dp(14);
+                  card.setLayoutParams(lp);
+
+                  LinearLayout top = new LinearLayout(this);
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView name = new TextView(this);
+                  name.setText("Alarm " + (i + 1));
+                  name.setTextSize(18);
+                  name.setTextColor(0xFF00E5FF);
+                  top.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+                  Switch sw = new Switch(this);
+                  sw.setChecked(s.on(i));
+                  sw.setOnCheckedChangeListener((v, on) -> {
+                      s.setOn(i, on);
+                      AlarmScheduler.apply(this, i);
+                      build();
+                  });
+                  top.addView(sw);
+                  card.addView(top);
+
+                  TextView time = new TextView(this);
+                  time.setText(fmt(s.hour(i), s.min(i)));
+                  time.setTextSize(34);
+                  time.setTextColor(s.on(i) ? 0xFFFFFFFF : 0xFF7C8599);
+                  time.setPadding(0, dp(4), 0, dp(8));
+                  time.setOnClickListener(v -> new TimePickerDialog(this, (view, h, m) -> {
+                      s.setTime(i, h, m);
+                      s.setOn(i, true);
+                      AlarmScheduler.apply(this, i);
+                      build();
+                  }, s.hour(i), s.min(i), p.is24()).show());
+                  card.addView(time);
+
+                  TextView tone = new TextView(this);
+                  tone.setText("🔔 " + toneName(i) + "  ›");
+                  tone.setTextSize(14);
+                  tone.setTextColor(0xFFBFD0FF);
+                  tone.setSingleLine(true);
+                  tone.setPadding(0, dp(2), 0, dp(10));
+                  tone.setOnClickListener(v -> pick(i));
+                  card.addView(tone);
+
+                  LinearLayout chips = new LinearLayout(this);
+                  for (int k = 0; k < 7; k++) {
+                      final int kk = k;
+                      boolean sel = ((s.days(i) >> k) & 1) == 1;
+                      TextView chip = new TextView(this);
+                      chip.setText(D[k]);
+                      chip.setTextSize(12);
+                      chip.setTextColor(0xFFFFFFFF);
+                      chip.setGravity(Gravity.CENTER);
+                      chip.setPadding(0, dp(10), 0, dp(10));
+                      chip.setBackground(bg(sel ? 0xFF00B0FF : 0xFF2A3350, 10));
+                      LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, -2, 1f);
+                      cl.setMargins(dp(2), 0, dp(2), 0);
+                      chip.setLayoutParams(cl);
+                      chip.setOnClickListener(v -> {
+                          s.setDays(i, s.days(i) ^ (1 << kk));
+                          AlarmScheduler.apply(this, i);
+                          build();
+                      });
+                      chips.addView(chip);
+                  }
+                  card.addView(chips);
+
+                  TextView hint = new TextView(this);
+                  hint.setTextSize(13);
+                  hint.setTextColor(0xFF9AA4BD);
+                  hint.setPadding(0, dp(8), 0, 0);
+                  if (s.on(i)) {
+                      long t = AlarmScheduler.next(s.hour(i), s.min(i), s.days(i));
+                      String when = t < 0 ? "" : new SimpleDateFormat("EEE, dd MMM", Locale.getDefault()).format(new Date(t))
+                          + " " + fmt(s.hour(i), s.min(i));
+                      hint.setText("Next: " + when + (s.days(i) == 0 ? "  (once)" : ""));
+                  } else {
+                      hint.setText("Off");
+                  }
+                  card.addView(hint);
+                  return card;
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/BootReceiver.java <<'EOF'
+          package com.clock3d.app;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          public class BootReceiver extends BroadcastReceiver {
+              @Override public void onReceive(Context c, Intent in) {
+                  for (int i = 0; i < AlarmStore.COUNT; i++) AlarmScheduler.apply(c, i);
+                  ClockWidget.refresh(c);
+              }
+          }
           EOF
           mkdir -p proj/app/src/main/java/com/clock3d/app
           cat > proj/app/src/main/java/com/clock3d/app/ClockRenderer.java <<'EOF'
@@ -313,6 +728,7 @@ jobs:
           import android.app.Activity;
           import android.content.Intent;
           import android.graphics.Color;
+          import android.os.Build;
           import android.os.Bundle;
           import android.view.Gravity;
           import android.widget.*;
@@ -347,10 +763,19 @@ jobs:
                   Button prev = btn("◀ Previous"), set = btn("⚙ Settings"), next = btn("Next ▶");
                   row.addView(prev); row.addView(set); row.addView(next);
                   root.addView(row);
+                  Button alarm = btn("⏰ Alarm");
+                  alarm.setOnClickListener(v -> startActivity(new Intent(this, AlarmsActivity.class)));
+                  LinearLayout row2 = new LinearLayout(this);
+                  row2.addView(alarm);
+                  root.addView(row2);
                   prev.setOnClickListener(v -> { p.setFace(p.face() - 1); upd(); });
                   next.setOnClickListener(v -> { p.setFace(p.face() + 1); upd(); });
                   set.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
                   setContentView(root);
+                  if (Build.VERSION.SDK_INT >= 33
+                      && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  }
               }
 
               void upd() {
@@ -439,6 +864,16 @@ jobs:
                   r1.addView(btn("-1h", -60)); r1.addView(btn("+1h", 60));
                   r1.addView(btn("-1m", -1)); r1.addView(btn("+1m", 1)); r1.addView(btn("Reset", 0));
                   root.addView(r1);
+                  TextView about = new TextView(this);
+                  about.setText("About  ›");
+                  about.setTextSize(18);
+                  about.setTextColor(0xFFFFFFFF);
+                  about.setPadding(0, 64, 0, 24);
+                  about.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                      .setTitle("About")
+                      .setMessage("App Created By\nAli Nawaz Hamza Topu")
+                      .setPositiveButton("OK", null).show());
+                  root.addView(about);
                   showOff();
                   setContentView(sv);
               }
