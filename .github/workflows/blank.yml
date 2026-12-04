@@ -35,7 +35,6 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
               <uses-permission android:name="android.permission.VIBRATE"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <application android:icon="@drawable/ic_launcher" android:label="@string/app_name" android:allowBackup="true"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -48,7 +47,6 @@ jobs:
                   <activity android:name=".SettingsActivity" android:exported="false"/>
                   <activity android:name=".AlarmsActivity" android:exported="false"/>
                   <activity android:name=".StopwatchActivity" android:exported="false"/>
-                  <service android:name=".ClockSyncService" android:exported="false"/>
                   <activity android:name=".AlarmRingActivity" android:exported="false"
                       android:showWhenLocked="true" android:turnScreenOn="true"
                       android:launchMode="singleTop" android:excludeFromRecents="true"/>
@@ -523,7 +521,11 @@ jobs:
                   else { r = Math.min(w / 2f * 0.92f, h * 0.36f); cy = h * 0.40f; }
                   Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-                  if (!widget) { // dial background only in app; widget stays transparent
+                  if (widget) { // widget: plain white dial inside the rim (outside the rim stays transparent)
+                      pt.setStyle(Paint.Style.FILL);
+                      pt.setColor(0xFFFFFFFF);
+                      c.drawCircle(cx, cy, r, pt);
+                  } else {
                       pt.setStyle(Paint.Style.FILL);
                       pt.setShader(new RadialGradient(cx - r * 0.3f, cy - r * 0.3f, r * 1.3f, pal[2], pal[3], Shader.TileMode.CLAMP));
                       c.drawCircle(cx, cy, r, pt);
@@ -545,7 +547,7 @@ jobs:
                   pt.setStrokeCap(Paint.Cap.ROUND);
                   for (int i = 0; i < 60; i++) {
                       boolean big = i % 5 == 0;
-                      pt.setColor(big ? pal[4] : ((pal[4] & 0x00FFFFFF) | 0x88000000));
+                      pt.setColor(widget ? (big ? 0xFF1B2330 : 0x881B2330) : (big ? pal[4] : ((pal[4] & 0x00FFFFFF) | 0x88000000)));
                       pt.setStrokeWidth(widget ? (big ? r * 0.05f : r * 0.022f) : (big ? r * 0.03f : r * 0.012f));
                       double a = Math.toRadians(i * 6);
                       float r1 = r * (big ? 0.80f : 0.85f), r2 = r * 0.89f;
@@ -611,92 +613,15 @@ jobs:
                       pt.setColor(pal[5]);
                       c.drawCircle(cx, cy, r * 0.05f, pt);
                   } else if (hands) { // same look as the native hand drawables (bold white with dark outline)
-                      hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.169f, 0xFF101418, r);
-                      hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.109f, 0xFFF5F5F5, r);
-                      hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.129f, 0xFF101418, r);
-                      hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.080f, 0xFFF5F5F5, r);
+                      hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.169f, 0xFFFFFFFF, r);
+                      hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.109f, 0xFF1B2330, r);
+                      hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.129f, 0xFFFFFFFF, r);
+                      hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.080f, 0xFF1B2330, r);
                       pt.setStyle(Paint.Style.FILL);
                       pt.setColor(0xFFFF1744);
                       c.drawCircle(cx, cy, r * 0.09f, pt);
                   }
               }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/ClockSyncService.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.Notification;
-          import android.app.NotificationChannel;
-          import android.app.NotificationManager;
-          import android.app.Service;
-          import android.content.BroadcastReceiver;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.IntentFilter;
-          import android.os.Build;
-          import android.os.IBinder;
-
-          // Android 8-11 only: keeps the widget's second ball in sync after screen on / unlock.
-          public class ClockSyncService extends Service {
-              private final BroadcastReceiver r = new BroadcastReceiver() {
-                  @Override public void onReceive(Context c, Intent i) { ClockWidget.refresh(c); }
-              };
-              private boolean registered = false;
-
-              public static void start(Context c) {
-                  if (Build.VERSION.SDK_INT >= 31) return;
-                  try {
-                      Intent i = new Intent(c, ClockSyncService.class);
-                      if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
-                  } catch (Exception e) { }
-              }
-
-              public static void stop(Context c) {
-                  try { c.stopService(new Intent(c, ClockSyncService.class)); } catch (Exception e) { }
-              }
-
-              @SuppressWarnings("deprecation")
-              private void goForeground() {
-                  NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                  Notification.Builder b;
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      nm.createNotificationChannel(new NotificationChannel("sync", "Clock widget", NotificationManager.IMPORTANCE_MIN));
-                      b = new Notification.Builder(this, "sync");
-                  } else {
-                      b = new Notification.Builder(this);
-                      b.setPriority(Notification.PRIORITY_MIN);
-                  }
-                  b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                      .setContentTitle("3D Clock widget")
-                      .setContentText("Keeping the seconds ball accurate")
-                      .setOngoing(true);
-                  startForeground(77, b.build());
-              }
-
-              @Override public void onCreate() {
-                  super.onCreate();
-                  goForeground();
-                  IntentFilter f = new IntentFilter();
-                  f.addAction(Intent.ACTION_SCREEN_ON);
-                  f.addAction(Intent.ACTION_USER_PRESENT);
-                  f.addAction(Intent.ACTION_TIME_TICK);
-                  f.addAction(Intent.ACTION_TIME_CHANGED);
-                  f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
-                  registerReceiver(r, f);
-                  registered = true;
-              }
-
-              @Override public int onStartCommand(Intent i, int flags, int id) {
-                  goForeground();
-                  return START_STICKY;
-              }
-
-              @Override public void onDestroy() {
-                  if (registered) unregisterReceiver(r);
-                  super.onDestroy();
-              }
-
-              @Override public IBinder onBind(Intent i) { return null; }
           }
           EOF
           mkdir -p proj/app/src/main/java/com/clock3d/app
@@ -744,7 +669,7 @@ jobs:
                   String a = i.getAction();
                   if (NEXT.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() + 1); refresh(c); return; }
                   if (PREV.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() - 1); refresh(c); return; }
-                  if (TICK.equals(a)) { refresh(c); return; }
+                  if (TICK.equals(a)) { tick(c); return; }
                   super.onReceive(c, i);
               }
 
@@ -752,7 +677,6 @@ jobs:
               @Override public void onEnabled(Context c) { refresh(c); }
               @Override public void onDisabled(Context c) {
                   ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).cancel(pi(c, TICK, 9));
-                  ClockSyncService.stop(c);
               }
 
               static PendingIntent pi(Context c, String a, int code) {
@@ -772,6 +696,24 @@ jobs:
                   return String.format(Locale.US, "GMT%s%02d:%02d", off < 0 ? "-" : "+", a / 60, a % 60);
               }
 
+              // light timer tick: only re-sync the seconds ball (tiny partial update), redraw fully once a minute if hands are drawn by us
+              static void tick(Context c) {
+                  Prefs p = new Prefs(c);
+                  long minute = System.currentTimeMillis() / 60000;
+                  if (p.offset() != 0 && p.lastFull() != minute) { refresh(c); return; }
+                  AppWidgetManager m = AppWidgetManager.getInstance(c);
+                  int[] ids = m.getAppWidgetIds(new ComponentName(c, ClockWidget.class));
+                  if (ids.length == 0) return;
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
+                      rv.setDisplayedChild(R.id.flip, Calendar.getInstance().get(Calendar.SECOND));
+                      m.partiallyUpdateAppWidget(ids, rv);
+                      schedule(c);
+                  } else {
+                      refresh(c);
+                  }
+              }
+
               public static void refresh(Context c) {
                   AppWidgetManager m = AppWidgetManager.getInstance(c);
                   int[] ids = m.getAppWidgetIds(new ComponentName(c, ClockWidget.class));
@@ -781,7 +723,7 @@ jobs:
                   // No time adjustment: the system AnalogClock view draws hour/minute hands by itself (always accurate).
                   // With a time adjustment the hands are drawn into the bitmap instead.
                   boolean nativeHands = p.offset() == 0;
-                  Bitmap b = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888); // transparent background
+                  Bitmap b = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888);
                   ClockRenderer.draw(new Canvas(b), 300, 300, p.face(), true, p, !nativeHands);
                   RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
                   rv.setImageViewBitmap(R.id.img, b);
@@ -813,18 +755,20 @@ jobs:
                   rv.setOnClickPendingIntent(R.id.dialBox, open);
                   rv.setOnClickPendingIntent(R.id.dt, open);
                   m.updateAppWidget(ids, rv);
-                  ClockSyncService.start(c);
-                  schedule(c);
+                  p.setLastFull(System.currentTimeMillis() / 60000);
+                  // Android 12+ with native hands + native ball needs no timer at all
+                  if (useFlip) schedule(c);
+                  else ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).cancel(pi(c, TICK, 9));
               }
 
-              // safety net: redraw once a minute (service/TIME_TICK does the same on Android 8-11)
+              // Non-waking alarm every 10 s (only fires while the phone is awake; a missed one fires right when it wakes up).
               static void schedule(Context c) {
                   AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
                   long now = System.currentTimeMillis();
-                  long at = now + 60000 - (now % 60000) + 300;
+                  long at = now + 10000 - (now % 10000) + 150;
                   PendingIntent pi = pi(c, TICK, 9);
                   try {
-                      am.setExactAndAllowWhileIdle(AlarmManager.RTC, at, pi);
+                      am.setExact(AlarmManager.RTC, at, pi);
                   } catch (SecurityException e) {
                       am.set(AlarmManager.RTC, at, pi);
                   }
@@ -914,6 +858,8 @@ jobs:
               public void setShowSec(boolean v) { sp.edit().putBoolean("sec", v).apply(); }
               public boolean showDate() { return sp.getBoolean("date", true); }
               public void setShowDate(boolean v) { sp.edit().putBoolean("date", v).apply(); }
+              public long lastFull() { return sp.getLong("lastfull", 0); }
+              public void setLastFull(long v) { sp.edit().putLong("lastfull", v).apply(); }
               public int offset() { return sp.getInt("offset", 0); }
               public void setOffset(int m) { sp.edit().putInt("offset", m).apply(); }
           }
@@ -922,6 +868,7 @@ jobs:
           cat > proj/app/src/main/java/com/clock3d/app/SettingsActivity.java <<'EOF'
           package com.clock3d.app;
           import android.app.Activity;
+          import android.os.Build;
           import android.os.Bundle;
           import android.widget.*;
 
@@ -1175,8 +1122,8 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="200dp" android:height="200dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FF101418" android:strokeWidth="8.4" android:strokeLineCap="round" android:pathData="M54,54 L54,31.6"/>
-              <path android:strokeColor="#FFF5F5F5" android:strokeWidth="5.4" android:strokeLineCap="round" android:pathData="M54,54 L54,31.6"/>
+              <path android:strokeColor="#FFFFFFFF" android:strokeWidth="8.4" android:strokeLineCap="round" android:pathData="M54,54 L54,31.6"/>
+              <path android:strokeColor="#FF1B2330" android:strokeWidth="5.4" android:strokeLineCap="round" android:pathData="M54,54 L54,31.6"/>
           </vector>
           EOF
           mkdir -p proj/app/src/main/res/drawable
@@ -1185,9 +1132,9 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="200dp" android:height="200dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FF101418" android:strokeWidth="6.4" android:strokeLineCap="round" android:pathData="M54,54 L54,20.2"/>
-              <path android:strokeColor="#FFF5F5F5" android:strokeWidth="4.0" android:strokeLineCap="round" android:pathData="M54,54 L54,20.2"/>
-              <path android:fillColor="#FFFF1744" android:strokeColor="#FFF5F5F5" android:strokeWidth="1.6" android:pathData="M54,49.5 A4.5,4.5 0 1 1 53.99,49.5 Z"/>
+              <path android:strokeColor="#FFFFFFFF" android:strokeWidth="6.4" android:strokeLineCap="round" android:pathData="M54,54 L54,20.2"/>
+              <path android:strokeColor="#FF1B2330" android:strokeWidth="4.0" android:strokeLineCap="round" android:pathData="M54,54 L54,20.2"/>
+              <path android:fillColor="#FFFF1744" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:pathData="M54,49.5 A4.5,4.5 0 1 1 53.99,49.5 Z"/>
           </vector>
           EOF
           mkdir -p proj/app/src/main/res/layout-v31
