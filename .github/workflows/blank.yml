@@ -654,7 +654,6 @@ jobs:
           import android.content.Context;
           import android.content.Intent;
           import android.graphics.Bitmap;
-          import android.graphics.Canvas;
           import android.os.Build;
           import android.view.View;
           import android.widget.RemoteViews;
@@ -663,20 +662,24 @@ jobs:
           import java.util.TimeZone;
 
           public class ClockWidget extends AppWidgetProvider {
-              static final String NEXT = "com.clock3d.app.NEXT", PREV = "com.clock3d.app.PREV", TICK = "com.clock3d.app.TICK";
+              static final String NEXT = "com.clock3d.app.NEXT", PREV = "com.clock3d.app.PREV",
+                  TICK = "com.clock3d.app.TICK", DAY = "com.clock3d.app.DAY";
 
               @Override public void onReceive(Context c, Intent i) {
                   String a = i.getAction();
                   if (NEXT.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() + 1); refresh(c); return; }
                   if (PREV.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() - 1); refresh(c); return; }
                   if (TICK.equals(a)) { tick(c); return; }
+                  if (DAY.equals(a)) { refresh(c); return; }
                   super.onReceive(c, i);
               }
 
               @Override public void onUpdate(Context c, AppWidgetManager m, int[] ids) { refresh(c); }
               @Override public void onEnabled(Context c) { refresh(c); }
               @Override public void onDisabled(Context c) {
-                  ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).cancel(pi(c, TICK, 9));
+                  AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                  am.cancel(pi(c, TICK, 9));
+                  am.cancel(pi(c, DAY, 10));
               }
 
               static PendingIntent pi(Context c, String a, int code) {
@@ -696,7 +699,7 @@ jobs:
                   return String.format(Locale.US, "GMT%s%02d:%02d", off < 0 ? "-" : "+", a / 60, a % 60);
               }
 
-              // light timer tick: only re-sync the seconds ball (tiny partial update), redraw fully once a minute if hands are drawn by us
+              // light timer tick: re-sync the seconds needle (tiny partial update); full redraw once a minute if hands are drawn by us
               static void tick(Context c) {
                   Prefs p = new Prefs(c);
                   long minute = System.currentTimeMillis() / 60000;
@@ -719,17 +722,24 @@ jobs:
                   int[] ids = m.getAppWidgetIds(new ComponentName(c, ClockWidget.class));
                   if (ids.length == 0) return;
                   Prefs p = new Prefs(c);
+                  int col = DashRenderer.theme(p.face());
 
                   // No time adjustment: the system AnalogClock view draws hour/minute hands by itself (always accurate).
-                  // With a time adjustment the hands are drawn into the bitmap instead.
+                  // With a time adjustment the hands are drawn into the dial bitmap instead.
                   boolean nativeHands = p.offset() == 0;
-                  Bitmap b = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888);
-                  ClockRenderer.draw(new Canvas(b), 300, 300, p.face(), true, p, !nativeHands);
                   RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
-                  rv.setImageViewBitmap(R.id.img, b);
+                  rv.setImageViewBitmap(R.id.img, DashRenderer.dial(300, col, p, !nativeHands));
+                  Bitmap tach = DashRenderer.gauge(220, col, 27, 5);
+                  rv.setImageViewBitmap(R.id.tach, tach);
+                  Bitmap small = DashRenderer.gauge(180, col, 15, 3);
+                  rv.setImageViewBitmap(R.id.dateg, small);
+                  rv.setImageViewBitmap(R.id.yearg, small);
+                  Calendar cal = Calendar.getInstance();
+                  cal.add(Calendar.MINUTE, p.offset());
+                  rv.setImageViewBitmap(R.id.days, DashRenderer.days(cal.get(Calendar.DAY_OF_WEEK) % 7, col)); // Sat=0 ... Fri=6
                   rv.setViewVisibility(R.id.analog, nativeHands ? View.VISIBLE : View.GONE);
 
-                  // Seconds ball: Android 12+ uses the native second hand (ball); older versions use a 60-frame flipper.
+                  // Seconds needle: Android 12+ uses the native second hand; older versions use a 60-frame flipper.
                   boolean useFlip = !(Build.VERSION.SDK_INT >= 31 && nativeHands);
                   rv.setViewVisibility(R.id.flip, useFlip ? View.VISIBLE : View.GONE);
                   if (useFlip) rv.setDisplayedChild(R.id.flip, Calendar.getInstance().get(Calendar.SECOND));
@@ -739,39 +749,185 @@ jobs:
                   fmt(rv, R.id.mm, "mm");
                   fmt(rv, R.id.ss, "ss");
                   fmt(rv, R.id.ap, "a");
-                  fmt(rv, R.id.dt, "EEE, dd MMM yyyy");
+                  fmt(rv, R.id.dt, "dd MMM");
+                  fmt(rv, R.id.yr, "yyyy");
                   String tz = tzId(p.offset());
-                  int[] tcs = {R.id.hh, R.id.mm, R.id.ss, R.id.ap, R.id.dt};
+                  int[] tcs = {R.id.hh, R.id.mm, R.id.ss, R.id.ap, R.id.dt, R.id.yr};
                   for (int id : tcs) rv.setString(id, "setTimeZone", tz);
+                  rv.setTextColor(R.id.dt, col);
+                  rv.setTextColor(R.id.yr, col);
                   rv.setViewVisibility(R.id.ss, p.showSec() ? View.VISIBLE : View.GONE);
-                  rv.setViewVisibility(R.id.c2, p.showSec() ? View.VISIBLE : View.GONE);
                   rv.setViewVisibility(R.id.ap, is24 ? View.GONE : View.VISIBLE);
                   rv.setViewVisibility(R.id.dt, p.showDate() ? View.VISIBLE : View.GONE);
+                  rv.setViewVisibility(R.id.yr, p.showDate() ? View.VISIBLE : View.GONE);
 
                   rv.setOnClickPendingIntent(R.id.prev, pi(c, PREV, 1));
                   rv.setOnClickPendingIntent(R.id.next, pi(c, NEXT, 2));
                   PendingIntent open = PendingIntent.getActivity(c, 3, new Intent(c, MainActivity.class),
                       PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
                   rv.setOnClickPendingIntent(R.id.dialBox, open);
-                  rv.setOnClickPendingIntent(R.id.dt, open);
+                  rv.setOnClickPendingIntent(R.id.tach, open);
                   m.updateAppWidget(ids, rv);
                   p.setLastFull(System.currentTimeMillis() / 60000);
-                  // Android 12+ with native hands + native ball needs no timer at all
                   if (useFlip) schedule(c);
                   else ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).cancel(pi(c, TICK, 9));
+                  scheduleMidnight(c, p);
               }
 
-              // Non-waking alarm every 10 s (only fires while the phone is awake; a missed one fires right when it wakes up).
-              static void schedule(Context c) {
+              static void setAlarm(Context c, long at, PendingIntent pi) {
                   AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-                  long now = System.currentTimeMillis();
-                  long at = now + 10000 - (now % 10000) + 150;
-                  PendingIntent pi = pi(c, TICK, 9);
                   try {
                       am.setExact(AlarmManager.RTC, at, pi);
                   } catch (SecurityException e) {
                       am.set(AlarmManager.RTC, at, pi);
                   }
+              }
+
+              // Non-waking alarm every 10 s (only fires while the phone is awake; a missed one fires right when it wakes up).
+              static void schedule(Context c) {
+                  long now = System.currentTimeMillis();
+                  setAlarm(c, now + 10000 - (now % 10000) + 150, pi(c, TICK, 9));
+              }
+
+              // one alarm per day so the lit weekday box changes at midnight
+              static void scheduleMidnight(Context c, Prefs p) {
+                  Calendar t = Calendar.getInstance();
+                  t.add(Calendar.MINUTE, p.offset());
+                  t.add(Calendar.DAY_OF_YEAR, 1);
+                  t.set(Calendar.HOUR_OF_DAY, 0);
+                  t.set(Calendar.MINUTE, 0);
+                  t.set(Calendar.SECOND, 1);
+                  t.set(Calendar.MILLISECOND, 0);
+                  setAlarm(c, t.getTimeInMillis() - p.offset() * 60000L, pi(c, DAY, 10));
+              }
+          }
+          EOF
+          mkdir -p proj/app/src/main/java/com/clock3d/app
+          cat > proj/app/src/main/java/com/clock3d/app/DashRenderer.java <<'EOF'
+          package com.clock3d.app;
+          import android.graphics.*;
+          import java.util.Calendar;
+
+          // Car-dashboard style widget drawing: gauges, speedometer-like analog dial and weekday boxes.
+          public class DashRenderer {
+              public static final int[] THEME = {0xFF00E5FF, 0xFFFFB300, 0xFF39FF14, 0xFFFF3D3D, 0xFFB0BEC5};
+              static final String[] DAYS = {"SAT", "SUN", "MON", "TUE", "WED", "THU", "FRI"};
+
+              public static int theme(int face) { return THEME[((face % 5) + 5) % 5]; }
+
+              static int alpha(int col, int a) { return (col & 0x00FFFFFF) | (a << 24); }
+
+              // ring open at the bottom with ticks (last ones red), like a tachometer
+              public static Bitmap gauge(int s, int col, int ticks, int red) {
+                  Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(b);
+                  float cx = s / 2f, r = s / 2f * 0.92f;
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+                  p.setStrokeWidth(s * 0.012f);
+                  p.setColor(alpha(col, 90));
+                  float ir = r * 0.70f;
+                  c.drawArc(new RectF(cx - ir, cx - ir, cx + ir, cx + ir), 135, 270, false, p);
+                  for (int i = 0; i < ticks; i++) {
+                      float a = (float) Math.toRadians(135 + 270f * i / (ticks - 1));
+                      boolean hot = i >= ticks - red;
+                      boolean major = i % 3 == 0;
+                      p.setColor(hot ? 0xFFFF2A2A : col);
+                      p.setStrokeWidth(s * (major ? 0.030f : 0.018f));
+                      float r1 = r * (major ? 0.76f : 0.82f), r2 = r * 0.95f;
+                      c.drawLine(cx + (float) Math.cos(a) * r1, cx + (float) Math.sin(a) * r1,
+                                 cx + (float) Math.cos(a) * r2, cx + (float) Math.sin(a) * r2, p);
+                  }
+                  return b;
+              }
+
+              static void hand(Canvas c, Paint pt, float cx, float deg, float len, float wd, int col) {
+                  double a = Math.toRadians(deg);
+                  pt.setStyle(Paint.Style.STROKE);
+                  pt.setStrokeCap(Paint.Cap.ROUND);
+                  pt.setStrokeWidth(wd);
+                  pt.setColor(col);
+                  c.drawLine(cx, cx, cx + (float) Math.sin(a) * len, cx - (float) Math.cos(a) * len, pt);
+              }
+
+              // speedometer-like analog dial. hands == true only when the time is adjusted (otherwise the native AnalogClock draws them)
+              public static Bitmap dial(int s, int col, Prefs p, boolean hands) {
+                  Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(b);
+                  float cx = s / 2f, r = s / 2f * 0.92f;
+                  Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  RectF rf = new RectF(cx - r * 0.90f, cx - r * 0.90f, cx + r * 0.90f, cx + r * 0.90f);
+                  pt.setStyle(Paint.Style.STROKE);
+                  pt.setStrokeCap(Paint.Cap.BUTT);
+                  // glowing thick band
+                  pt.setStrokeWidth(r * 0.16f);
+                  pt.setColor(alpha(col, 120));
+                  pt.setMaskFilter(new BlurMaskFilter(r * 0.08f, BlurMaskFilter.Blur.NORMAL));
+                  c.drawArc(rf, 135, 270, false, pt);
+                  pt.setMaskFilter(null);
+                  pt.setStrokeWidth(r * 0.11f);
+                  pt.setColor(col);
+                  c.drawArc(rf, 135, 270, false, pt);
+                  // ticks
+                  pt.setStrokeCap(Paint.Cap.ROUND);
+                  for (int i = 0; i < 60; i++) {
+                      boolean big = i % 5 == 0;
+                      pt.setColor(big ? col : alpha(col, 170));
+                      pt.setStrokeWidth(big ? r * 0.035f : r * 0.016f);
+                      double a = Math.toRadians(i * 6);
+                      float r1 = r * (big ? 0.68f : 0.74f), r2 = r * 0.80f;
+                      c.drawLine(cx + (float) Math.sin(a) * r1, cx - (float) Math.cos(a) * r1,
+                                 cx + (float) Math.sin(a) * r2, cx - (float) Math.cos(a) * r2, pt);
+                  }
+                  // numbers 1..12
+                  Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  tp.setTextAlign(Paint.Align.CENTER);
+                  tp.setTypeface(Typeface.DEFAULT_BOLD);
+                  tp.setTextSize(r * 0.17f);
+                  tp.setColor(col);
+                  for (int i = 1; i <= 12; i++) {
+                      double a = Math.toRadians(i * 30);
+                      c.drawText(String.valueOf(i), cx + (float) Math.sin(a) * r * 0.52f,
+                                 cx - (float) Math.cos(a) * r * 0.52f + tp.getTextSize() * 0.35f, tp);
+                  }
+                  if (hands) {
+                      Calendar cal = Calendar.getInstance();
+                      cal.add(Calendar.MINUTE, p.offset());
+                      int H = cal.get(Calendar.HOUR_OF_DAY), M = cal.get(Calendar.MINUTE), S = cal.get(Calendar.SECOND);
+                      float mins = M + S / 60f, hrs = (H % 12) + mins / 60f;
+                      hand(c, pt, cx, hrs * 30, r * 0.40f, r * 0.129f, 0xFF000000);
+                      hand(c, pt, cx, hrs * 30, r * 0.40f, r * 0.089f, 0xFFF2FFF0);
+                      hand(c, pt, cx, mins * 6, r * 0.62f, r * 0.100f, 0xFF000000);
+                      hand(c, pt, cx, mins * 6, r * 0.62f, r * 0.064f, 0xFFF2FFF0);
+                  }
+                  return b;
+              }
+
+              // seven stacked weekday boxes Sat..Fri, today's box lit
+              public static Bitmap days(int idx, int col) {
+                  Bitmap b = Bitmap.createBitmap(80, 358, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(b);
+                  Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  Paint st = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  st.setStyle(Paint.Style.STROKE);
+                  st.setStrokeWidth(2.5f);
+                  Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  tp.setTextAlign(Paint.Align.CENTER);
+                  tp.setTypeface(Typeface.DEFAULT_BOLD);
+                  tp.setTextSize(25f);
+                  for (int i = 0; i < 7; i++) {
+                      float top = i * 52f;
+                      RectF rf = new RectF(3, top + 1.5f, 77, top + 46);
+                      boolean on = i == idx;
+                      f.setColor(on ? col : 0xFF0C120C);
+                      c.drawRoundRect(rf, 8, 8, f);
+                      st.setColor(on ? col : alpha(col, 120));
+                      c.drawRoundRect(rf, 8, 8, st);
+                      tp.setColor(on ? 0xFF000000 : alpha(col, 210));
+                      c.drawText(DAYS[i], 40, top + 23f + 9f, tp);
+                  }
+                  return b;
               }
           }
           EOF
@@ -850,7 +1006,7 @@ jobs:
           public class Prefs {
               private final SharedPreferences sp;
               public Prefs(Context c) { sp = c.getApplicationContext().getSharedPreferences("clock", 0); }
-              public int face() { return sp.getInt("face", 0); }
+              public int face() { return sp.getInt("face", 2); }
               public void setFace(int f) { sp.edit().putInt("face", ((f % 5) + 5) % 5).apply(); }
               public boolean is24() { return sp.getBoolean("is24", false); }
               public void set24(boolean v) { sp.edit().putBoolean("is24", v).apply(); }
@@ -1078,6 +1234,15 @@ jobs:
           }
           EOF
           mkdir -p proj/app/src/main/res/drawable
+          cat > proj/app/src/main/res/drawable/dash_bg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#FF040704"/>
+              <corners android:radius="18dp"/>
+              <stroke android:width="1dp" android:color="#FF1E2A1E"/>
+          </shape>
+          EOF
+          mkdir -p proj/app/src/main/res/drawable
           cat > proj/app/src/main/res/drawable/ic_launcher.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1098,16 +1263,6 @@ jobs:
           </vector>
           EOF
           mkdir -p proj/app/src/main/res/drawable
-          cat > proj/app/src/main/res/drawable/w_ball.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="200dp" android:height="200dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#FFFF1744" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.4"
-                  android:pathData="M54,14.6 A3.6,3.6 0 1 1 53.99,14.6 Z"/>
-          </vector>
-          EOF
-          mkdir -p proj/app/src/main/res/drawable
           cat > proj/app/src/main/res/drawable/w_dial.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1122,8 +1277,8 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="200dp" android:height="200dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FFFFFFFF" android:strokeWidth="8.4" android:strokeLineCap="round" android:pathData="M54,54 L54,31.6"/>
-              <path android:strokeColor="#FF1B2330" android:strokeWidth="5.4" android:strokeLineCap="round" android:pathData="M54,54 L54,31.6"/>
+              <path android:strokeColor="#FF000000" android:strokeWidth="6.4" android:strokeLineCap="round" android:pathData="M54,54 L54,34.1"/>
+              <path android:strokeColor="#FFF2FFF0" android:strokeWidth="4.4" android:strokeLineCap="round" android:pathData="M54,54 L54,34.1"/>
           </vector>
           EOF
           mkdir -p proj/app/src/main/res/drawable
@@ -1132,296 +1287,227 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="200dp" android:height="200dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FFFFFFFF" android:strokeWidth="6.4" android:strokeLineCap="round" android:pathData="M54,54 L54,20.2"/>
-              <path android:strokeColor="#FF1B2330" android:strokeWidth="4.0" android:strokeLineCap="round" android:pathData="M54,54 L54,20.2"/>
-              <path android:fillColor="#FFFF1744" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:pathData="M54,49.5 A4.5,4.5 0 1 1 53.99,49.5 Z"/>
+              <path android:strokeColor="#FF000000" android:strokeWidth="5.0" android:strokeLineCap="round" android:pathData="M54,54 L54,23.2"/>
+              <path android:strokeColor="#FFF2FFF0" android:strokeWidth="3.2" android:strokeLineCap="round" android:pathData="M54,54 L54,23.2"/>
+          </vector>
+          EOF
+          mkdir -p proj/app/src/main/res/drawable
+          cat > proj/app/src/main/res/drawable/w_needle.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="200dp" android:height="200dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:strokeColor="#FFFF8A00" android:strokeWidth="2.2" android:strokeLineCap="round" android:pathData="M54,63 L54,14.2"/>
+              <path android:strokeColor="#FFFF2A2A" android:strokeWidth="2.2" android:strokeLineCap="round" android:pathData="M54,30 L54,14.2"/>
+              <path android:fillColor="#FF0B0B0B" android:strokeColor="#FFFF3030" android:strokeWidth="1.8"
+                  android:pathData="M54,48 A6,6 0 1 1 53.99,48 Z"/>
           </vector>
           EOF
           mkdir -p proj/app/src/main/res/layout-v31
           cat > proj/app/src/main/res/layout-v31/widget.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:id="@+id/root"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="horizontal" android:gravity="center_vertical">
-              <FrameLayout android:id="@+id/dialBox" android:layout_width="0dp" android:layout_height="match_parent"
-                  android:layout_weight="0.9">
-                  <ImageView android:id="@+id/img" android:layout_width="match_parent"
-                      android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                  <AnalogClock android:id="@+id/analog" android:layout_width="match_parent" android:layout_height="match_parent"
-                      android:dial="@drawable/w_dial"
-                      android:hand_hour="@drawable/w_hour"
-                      android:hand_minute="@drawable/w_min"
-                      android:hand_second="@drawable/w_ball"/>
-                  <ViewFlipper android:id="@+id/flip" android:layout_width="match_parent" android:layout_height="match_parent"
-                      android:autoStart="true" android:flipInterval="1000">
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="0"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="6"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="12"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="18"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="24"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="30"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="36"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="42"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="48"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="54"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="60"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="66"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="72"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="78"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="84"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="90"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="96"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="102"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="108"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="114"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="120"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="126"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="132"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="138"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="144"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="150"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="156"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="162"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="168"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="174"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="180"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="186"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="192"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="198"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="204"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="210"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="216"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="222"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="228"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="234"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="240"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="246"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="252"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="258"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="264"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="270"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="276"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="282"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="288"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="294"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="300"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="306"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="312"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="318"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="324"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="330"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="336"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="342"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="348"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="354"/>
-                  </ViewFlipper>
-              </FrameLayout>
-              <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                  android:layout_weight="1.4" android:orientation="vertical" android:gravity="center">
-                  <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:gravity="center_vertical">
-                      <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FFFF1744"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="hh" android:format24Hour="hh"/>
-                      <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:text=":" android:textSize="26sp" android:textStyle="bold" android:textColor="#FF666666"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
-                      <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FF00C853"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="mm" android:format24Hour="mm"/>
-                      <TextView android:id="@+id/c2" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:text=":" android:textSize="26sp" android:textStyle="bold" android:textColor="#FF666666"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
-                      <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
-                          android:shadowColor="#CC000000" android:shadowRadius="4" android:format12Hour="ss" android:format24Hour="ss"/>
-                      <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:paddingLeft="3dp" android:textSize="11sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
-                          android:shadowColor="#CC000000" android:shadowRadius="4" android:format12Hour="a" android:format24Hour="a"/>
-                  </LinearLayout>
-                  <TextClock android:id="@+id/dt" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:gravity="center" android:maxLines="1"
-                      android:textSize="14sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
-                      android:autoSizeTextType="uniform" android:autoSizeMinTextSize="9sp" android:autoSizeMaxTextSize="15sp"
-                      android:shadowColor="#CC000000" android:shadowRadius="4"
-                      android:format12Hour="EEE, dd MMM yyyy" android:format24Hour="EEE, dd MMM yyyy"/>
-                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:layout_marginTop="2dp">
-                      <TextView android:id="@+id/prev" android:layout_width="0dp" android:layout_height="wrap_content"
-                          android:layout_weight="1" android:gravity="center" android:text="‹" android:textSize="28sp"
-                          android:textColor="#FFFFFFFF" android:shadowColor="#FF000000" android:shadowRadius="6"/>
-                      <TextView android:id="@+id/next" android:layout_width="0dp" android:layout_height="wrap_content"
-                          android:layout_weight="1" android:gravity="center" android:text="›" android:textSize="28sp"
-                          android:textColor="#FFFFFFFF" android:shadowColor="#FF000000" android:shadowRadius="6"/>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/root" android:background="@drawable/dash_bg" android:padding="4dp"
+              android:layout_width="match_parent" android:layout_height="match_parent">
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="horizontal" android:gravity="center_vertical">
+                  <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.0">
+                      <ImageView android:id="@+id/tach" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
+                      <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:layout_gravity="center" android:orientation="vertical" android:gravity="center">
+                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
+                          <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFF1744"
+                              android:format12Hour="hh" android:format24Hour="hh"/>
+                              <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                                  android:text=":" android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFAAAAAA"/>
+                          <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF00E676"
+                              android:format12Hour="mm" android:format24Hour="mm"/>
+                          </LinearLayout>
+                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
+                          <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="13sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
+                              android:format12Hour="ss" android:format24Hour="ss"/>
+                          <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="9sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
+                              android:format12Hour="a" android:format24Hour="a" android:paddingLeft="3dp"/>
+                          </LinearLayout>
+                      </LinearLayout>
+                  </FrameLayout>
+                  <FrameLayout android:id="@+id/dialBox" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.25">
+                      <ImageView android:id="@+id/img" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
+                      <AnalogClock android:id="@+id/analog" android:layout_width="match_parent" android:layout_height="match_parent"
+                          android:dial="@drawable/w_dial"
+                          android:hand_hour="@drawable/w_hour"
+                          android:hand_minute="@drawable/w_min"
+                      android:hand_second="@drawable/w_needle"/>
+                      <ViewFlipper android:id="@+id/flip" android:layout_width="match_parent" android:layout_height="match_parent"
+                          android:autoStart="true" android:flipInterval="1000">
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="0"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="6"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="12"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="18"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="24"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="30"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="36"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="42"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="48"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="54"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="60"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="66"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="72"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="78"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="84"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="90"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="96"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="102"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="108"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="114"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="120"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="126"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="132"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="138"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="144"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="150"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="156"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="162"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="168"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="174"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="180"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="186"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="192"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="198"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="204"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="210"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="216"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="222"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="228"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="234"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="240"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="246"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="252"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="258"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="264"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="270"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="276"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="282"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="288"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="294"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="300"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="306"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="312"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="318"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="324"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="330"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="336"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="342"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="348"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="354"/>
+                      </ViewFlipper>
+                  </FrameLayout>
+                  <ImageView android:id="@+id/days" android:layout_width="0dp" android:layout_height="match_parent"
+                      android:layout_weight="0.32" android:scaleType="fitCenter" android:padding="2dp"/>
+                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.85"
+                      android:orientation="vertical">
+                      <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+                          <ImageView android:id="@+id/dateg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
+                          <TextClock android:id="@+id/dt" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="11sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF39FF14"
+                              android:format12Hour="dd MMM" android:format24Hour="dd MMM" android:layout_gravity="center" android:textAllCaps="true"/>
+                      </FrameLayout>
+                      <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+                          <ImageView android:id="@+id/yearg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
+                          <TextClock android:id="@+id/yr" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="13sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF39FF14"
+                              android:format12Hour="yyyy" android:format24Hour="yyyy" android:layout_gravity="center"/>
+                      </FrameLayout>
                   </LinearLayout>
               </LinearLayout>
-          </LinearLayout>
+              <TextView android:id="@+id/prev" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:layout_gravity="bottom|start" android:padding="4dp" android:text="‹" android:textSize="20sp"
+                  android:textColor="#99FFFFFF"/>
+              <TextView android:id="@+id/next" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:layout_gravity="bottom|end" android:padding="4dp" android:text="›" android:textSize="20sp"
+                  android:textColor="#99FFFFFF"/>
+          </FrameLayout>
           EOF
           mkdir -p proj/app/src/main/res/layout
           cat > proj/app/src/main/res/layout/widget.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:id="@+id/root"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="horizontal" android:gravity="center_vertical">
-              <FrameLayout android:id="@+id/dialBox" android:layout_width="0dp" android:layout_height="match_parent"
-                  android:layout_weight="0.9">
-                  <ImageView android:id="@+id/img" android:layout_width="match_parent"
-                      android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                  <AnalogClock android:id="@+id/analog" android:layout_width="match_parent" android:layout_height="match_parent"
-                      android:dial="@drawable/w_dial"
-                      android:hand_hour="@drawable/w_hour"
-                      android:hand_minute="@drawable/w_min"/>
-                  <ViewFlipper android:id="@+id/flip" android:layout_width="match_parent" android:layout_height="match_parent"
-                      android:autoStart="true" android:flipInterval="1000">
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="0"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="6"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="12"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="18"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="24"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="30"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="36"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="42"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="48"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="54"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="60"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="66"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="72"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="78"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="84"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="90"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="96"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="102"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="108"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="114"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="120"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="126"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="132"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="138"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="144"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="150"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="156"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="162"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="168"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="174"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="180"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="186"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="192"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="198"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="204"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="210"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="216"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="222"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="228"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="234"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="240"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="246"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="252"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="258"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="264"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="270"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="276"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="282"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="288"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="294"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="300"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="306"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="312"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="318"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="324"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="330"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="336"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="342"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="348"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_ball" android:scaleType="fitCenter" android:rotation="354"/>
-                  </ViewFlipper>
-              </FrameLayout>
-              <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                  android:layout_weight="1.4" android:orientation="vertical" android:gravity="center">
-                  <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:gravity="center_vertical">
-                      <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FFFF1744"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="hh" android:format24Hour="hh"/>
-                      <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:text=":" android:textSize="26sp" android:textStyle="bold" android:textColor="#FF666666"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
-                      <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FF00C853"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4" android:format12Hour="mm" android:format24Hour="mm"/>
-                      <TextView android:id="@+id/c2" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:text=":" android:textSize="26sp" android:textStyle="bold" android:textColor="#FF666666"
-                          android:shadowColor="#CCFFFFFF" android:shadowRadius="4"/>
-                      <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textSize="26sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
-                          android:shadowColor="#CC000000" android:shadowRadius="4" android:format12Hour="ss" android:format24Hour="ss"/>
-                      <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:paddingLeft="3dp" android:textSize="11sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
-                          android:shadowColor="#CC000000" android:shadowRadius="4" android:format12Hour="a" android:format24Hour="a"/>
-                  </LinearLayout>
-                  <TextClock android:id="@+id/dt" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:gravity="center" android:maxLines="1"
-                      android:textSize="14sp" android:textStyle="bold" android:textColor="#FFFFFFFF"
-                      android:autoSizeTextType="uniform" android:autoSizeMinTextSize="9sp" android:autoSizeMaxTextSize="15sp"
-                      android:shadowColor="#CC000000" android:shadowRadius="4"
-                      android:format12Hour="EEE, dd MMM yyyy" android:format24Hour="EEE, dd MMM yyyy"/>
-                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:layout_marginTop="2dp">
-                      <TextView android:id="@+id/prev" android:layout_width="0dp" android:layout_height="wrap_content"
-                          android:layout_weight="1" android:gravity="center" android:text="‹" android:textSize="28sp"
-                          android:textColor="#FFFFFFFF" android:shadowColor="#FF000000" android:shadowRadius="6"/>
-                      <TextView android:id="@+id/next" android:layout_width="0dp" android:layout_height="wrap_content"
-                          android:layout_weight="1" android:gravity="center" android:text="›" android:textSize="28sp"
-                          android:textColor="#FFFFFFFF" android:shadowColor="#FF000000" android:shadowRadius="6"/>
-                  </LinearLayout>
-              </LinearLayout>
-          </LinearLayout>
-          EOF
-          mkdir -p proj/app/src/main/res/values
-          cat > proj/app/src/main/res/values/strings.xml <<'EOF'
-          <resources><string name="app_name">3D Clock</string></resources>
-          EOF
-          mkdir -p proj/app/src/main/res/xml
-          cat > proj/app/src/main/res/xml/clock_widget_info.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="180dp" android:minHeight="110dp"
-              android:minResizeWidth="110dp" android:minResizeHeight="80dp"
-              android:targetCellWidth="3" android:targetCellHeight="2"
-              android:updatePeriodMillis="0"
-              android:initialLayout="@layout/widget"
-              android:resizeMode="horizontal|vertical"
-              android:widgetCategory="home_screen"/>
-          EOF
-          cat > proj/build.gradle <<'EOF'
-          plugins { id 'com.android.application' version '8.2.2' apply false }
-          EOF
-          cat > proj/gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2g
-          EOF
-          cat > proj/settings.gradle <<'EOF'
-          pluginManagement { repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }; mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }; mavenCentral() } }
-          rootProject.name = 'Clock3D'
-          include ':app'
-          EOF
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: 8.5
-      - name: Build (retry on network errors)
-        working-directory: proj
-        run: |
-          for i in 1 2 3 4; do
-            gradle assembleDebug --no-daemon && exit 0
-            echo "Build failed, retry $i after 45s"; sleep 45
-          done
-          exit 1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Clock3D-apk
-          path: proj/app/build/outputs/apk/debug/app-debug.apk
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/root" android:background="@drawable/dash_bg" android:padding="4dp"
+              android:layout_width="match_parent" android:layout_height="match_parent">
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="horizontal" android:gravity="center_vertical">
+                  <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.0">
+                      <ImageView android:id="@+id/tach" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
+                      <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:layout_gravity="center" android:orientation="vertical" android:gravity="center">
+                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
+                          <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFF1744"
+                              android:format12Hour="hh" android:format24Hour="hh"/>
+                              <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                                  android:text=":" android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFAAAAAA"/>
+                          <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF00E676"
+                              android:format12Hour="mm" android:format24Hour="mm"/>
+                          </LinearLayout>
+                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
+                          <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="13sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
+                              android:format12Hour="ss" android:format24Hour="ss"/>
+                          <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textSize="9sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
+                              android:format12Hour="a" android:format24Hour="a" android:paddingLeft="3dp"/>
+                          </LinearLayout>
+                      </LinearLayout>
+                  </FrameLayout>
+                  <FrameLayout android:id="@+id/dialBox" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.25">
+                      <ImageView android:id="@+id/img" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
+                      <AnalogClock android:id="@+id/analog" android:layout_width="match_parent" android:layout_height="match_parent"
+                          android:dial="@drawable/w_dial"
+                          android:hand_hour="@drawable/w_hour"
+                          android:hand_minute="@drawable/w_min"/>
+                      <ViewFlipper android:id="@+id/flip" android:layout_width="match_parent" android:layout_height="match_parent"
+                          android:autoStart="true" android:flipInterval="1000">
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="0"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="6"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="12"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="18"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="24"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="30"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="36"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="42"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="48"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="54"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="60"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="66"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="72"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="78"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="84"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="90"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="96"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="102"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="108"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="114"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="120"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="126"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="132"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="138"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="144"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="150"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="156"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="162"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="168"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="174"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="180"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="186"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="192"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="198"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="204"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="210"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="216"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="222"/>
+                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" 
