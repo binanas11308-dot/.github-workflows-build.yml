@@ -8,1506 +8,248 @@ jobs:
     steps:
       - name: Generate project files
         run: |
-          mkdir -p proj/app
-          cat > proj/app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' }
-          android {
-              namespace 'com.clock3d.app'
-              compileSdk 34
-              defaultConfig {
-                  applicationId 'com.clock3d.app'
-                  minSdk 21
-                  targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
-              }
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main
-          cat > proj/app/src/main/AndroidManifest.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-              <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
-              <uses-permission android:name="android.permission.VIBRATE"/>
-              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-              <application android:icon="@drawable/ic_launcher" android:label="@string/app_name" android:allowBackup="true"
-                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-                  <activity android:name=".SettingsActivity" android:exported="false"/>
-                  <activity android:name=".AlarmsActivity" android:exported="false"/>
-                  <activity android:name=".StopwatchActivity" android:exported="false"/>
-                  <activity android:name=".AlarmRingActivity" android:exported="false"
-                      android:showWhenLocked="true" android:turnScreenOn="true"
-                      android:launchMode="singleTop" android:excludeFromRecents="true"/>
-                  <receiver android:name=".AlarmReceiver" android:exported="false"/>
-                  <receiver android:name=".BootReceiver" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
-                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
-                      </intent-filter>
-                  </receiver>
-                  <receiver android:name=".ClockWidget" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
-                      </intent-filter>
-                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/clock_widget_info"/>
-                  </receiver>
-              </application>
-          </manifest>
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/AlarmReceiver.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.Notification;
-          import android.app.NotificationChannel;
-          import android.app.NotificationManager;
-          import android.app.PendingIntent;
-          import android.content.BroadcastReceiver;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.media.AudioAttributes;
-          import android.media.AudioManager;
-          import android.media.RingtoneManager;
-          import android.net.Uri;
-          import android.os.Build;
-          import java.util.Locale;
-
-          public class AlarmReceiver extends BroadcastReceiver {
-              static final String RING = "com.clock3d.app.ALARM", STOP = "com.clock3d.app.STOP";
-
-              @Override public void onReceive(Context c, Intent in) {
-                  int idx = in.getIntExtra("idx", 0);
-                  if (STOP.equals(in.getAction())) {
-                      ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1000 + idx);
-                      return;
-                  }
-                  AlarmStore s = new AlarmStore(c);
-                  ring(c, idx, s);
-                  if (s.days(idx) == 0) s.setOn(idx, false); // one-time alarm
-                  else AlarmScheduler.apply(c, idx);          // repeat on next selected day
-              }
-
-              @SuppressWarnings("deprecation")
-              static void ring(Context c, int idx, AlarmStore s) {
-                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-                  String ss = s.snd(idx);
-                  Uri snd = ss.isEmpty() ? RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) : Uri.parse(ss);
-                  if (snd == null) snd = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-                  // a channel's sound cannot change later, so each alarm+sound gets its own channel id
-                  String chId = "alarm" + idx + "_" + (ss.isEmpty() ? "def" : String.valueOf(Math.abs(ss.hashCode())));
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      for (NotificationChannel old : nm.getNotificationChannels()) {
-                          String id = old.getId();
-                          if (id.startsWith("alarm" + idx + "_") && !id.equals(chId)) nm.deleteNotificationChannel(id);
-                      }
-                      NotificationChannel ch = new NotificationChannel(chId, "Alarm " + (idx + 1), NotificationManager.IMPORTANCE_HIGH);
-                      ch.setSound(snd, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
-                      ch.enableVibration(true);
-                      nm.createNotificationChannel(ch);
-                  }
-                  Intent ri = new Intent(c, AlarmRingActivity.class).putExtra("idx", idx)
-                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                  PendingIntent rp = PendingIntent.getActivity(c, 200 + idx, ri,
-                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                  Intent stop = new Intent(c, AlarmReceiver.class).setAction(STOP).putExtra("idx", idx);
-                  PendingIntent sp = PendingIntent.getBroadcast(c, 300 + idx, stop,
-                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                  Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                      ? new Notification.Builder(c, chId) : new Notification.Builder(c);
-                  b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                      .setContentTitle("Alarm " + (idx + 1))
-                      .setContentText(String.format(Locale.US, "%02d:%02d", s.hour(idx), s.min(idx)))
-                      .setContentIntent(rp)
-                      .setFullScreenIntent(rp, true)
-                      .setCategory(Notification.CATEGORY_ALARM)
-                      .setPriority(Notification.PRIORITY_MAX)
-                      .setAutoCancel(true)
-                      .addAction(0, "Stop", sp);
-                  if (Build.VERSION.SDK_INT < 26) {
-                      b.setSound(snd, AudioManager.STREAM_ALARM);
-                      b.setVibrate(new long[]{0, 600, 400, 600});
-                  }
-                  Notification n = b.build();
-                  n.flags |= Notification.FLAG_INSISTENT; // keep ringing until stopped
-                  nm.notify(1000 + idx, n);
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/AlarmRingActivity.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.Activity;
-          import android.app.NotificationManager;
-          import android.content.Context;
-          import android.os.Bundle;
-          import android.view.Gravity;
-          import android.view.WindowManager;
-          import android.widget.*;
-
-          @SuppressWarnings("deprecation")
-          public class AlarmRingActivity extends Activity {
-              @Override protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                      | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                      | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                      | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
-                  final int idx = getIntent().getIntExtra("idx", 0);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setGravity(Gravity.CENTER);
-                  root.setBackgroundColor(0xFF0B0F1A);
-                  TextView t1 = new TextView(this);
-                  t1.setText("Alarm " + (idx + 1));
-                  t1.setTextSize(24); t1.setTextColor(0xFF00E5FF); t1.setGravity(Gravity.CENTER);
-                  TextClock tc = new TextClock(this);
-                  tc.setFormat12Hour("hh:mm a"); tc.setFormat24Hour("HH:mm");
-                  tc.setTextSize(56); tc.setTextColor(0xFFFFFFFF); tc.setGravity(Gravity.CENTER);
-                  Button stop = new Button(this);
-                  stop.setText("Stop");
-                  stop.setTextSize(22);
-                  stop.setOnClickListener(v -> {
-                      ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1000 + idx);
-                      finish();
-                  });
-                  root.addView(t1);
-                  root.addView(tc);
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-                  lp.topMargin = 96;
-                  root.addView(stop, lp);
-                  setContentView(root);
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/AlarmScheduler.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.AlarmManager;
-          import android.app.PendingIntent;
-          import android.content.Context;
-          import android.content.Intent;
-          import java.util.Calendar;
-
-          public class AlarmScheduler {
-              static final int[] CAL = {Calendar.FRIDAY, Calendar.SATURDAY, Calendar.SUNDAY, Calendar.MONDAY,
-                  Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY};
-
-              // next trigger time in millis, or -1. mask == 0 means one-time alarm
-              public static long next(int h, int m, int mask) {
-                  long now = System.currentTimeMillis();
-                  for (int add = 0; add <= 7; add++) {
-                      Calendar c = Calendar.getInstance();
-                      c.add(Calendar.DAY_OF_YEAR, add);
-                      c.set(Calendar.HOUR_OF_DAY, h);
-                      c.set(Calendar.MINUTE, m);
-                      c.set(Calendar.SECOND, 0);
-                      c.set(Calendar.MILLISECOND, 0);
-                      if (c.getTimeInMillis() <= now) continue;
-                      if (mask != 0) {
-                          int dow = c.get(Calendar.DAY_OF_WEEK);
-                          boolean ok = false;
-                          for (int k = 0; k < 7; k++) if (CAL[k] == dow && ((mask >> k) & 1) == 1) ok = true;
-                          if (!ok) continue;
-                      }
-                      return c.getTimeInMillis();
-                  }
-                  return -1;
-              }
-
-              static PendingIntent pi(Context c, int i) {
-                  Intent in = new Intent(c, AlarmReceiver.class).setAction(AlarmReceiver.RING).putExtra("idx", i);
-                  return PendingIntent.getBroadcast(c, i, in, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-              }
-
-              public static void apply(Context c, int i) {
-                  AlarmStore s = new AlarmStore(c);
-                  AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-                  PendingIntent pi = pi(c, i);
-                  if (!s.on(i)) { am.cancel(pi); return; }
-                  long t = next(s.hour(i), s.min(i), s.days(i));
-                  if (t < 0) { am.cancel(pi); return; }
-                  PendingIntent show = PendingIntent.getActivity(c, 100 + i, new Intent(c, AlarmsActivity.class),
-                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                  am.setAlarmClock(new AlarmManager.AlarmClockInfo(t, show), pi);
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/AlarmStore.java <<'EOF'
-          package com.clock3d.app;
-          import android.content.Context;
-          import android.content.SharedPreferences;
-
-          public class AlarmStore {
-              public static final int COUNT = 5;
-              private final SharedPreferences sp;
-              public AlarmStore(Context c) { sp = c.getApplicationContext().getSharedPreferences("alarms", 0); }
-              public boolean on(int i) { return sp.getBoolean("a" + i + "_on", false); }
-              public void setOn(int i, boolean v) { sp.edit().putBoolean("a" + i + "_on", v).apply(); }
-              public int hour(int i) { return sp.getInt("a" + i + "_h", 7); }
-              public int min(int i) { return sp.getInt("a" + i + "_m", 0); }
-              public void setTime(int i, int h, int m) { sp.edit().putInt("a" + i + "_h", h).putInt("a" + i + "_m", m).apply(); }
-              // chosen sound (uri string); empty = default alarm tone
-              public String snd(int i) { return sp.getString("a" + i + "_snd", ""); }
-              public void setSnd(int i, String v) { sp.edit().putString("a" + i + "_snd", v).apply(); }
-              // bit k = day k in order Fri, Sat, Sun, Mon, Tue, Wed, Thu
-              public int days(int i) { return sp.getInt("a" + i + "_d", 0); }
-              public void setDays(int i, int d) { sp.edit().putInt("a" + i + "_d", d).apply(); }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/AlarmsActivity.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.Activity;
-          import android.app.TimePickerDialog;
-          import android.content.Intent;
-          import android.graphics.drawable.GradientDrawable;
-          import android.media.Ringtone;
-          import android.media.RingtoneManager;
-          import android.net.Uri;
-          import android.os.Bundle;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.widget.*;
-          import java.text.SimpleDateFormat;
-          import java.util.Date;
-          import java.util.Locale;
-
-          public class AlarmsActivity extends Activity {
-              static final String[] D = {"Fri", "Sat", "Sun", "Mon", "Tue", "Wed", "Thu"};
-              AlarmStore s;
-              Prefs p;
-              LinearLayout root;
-
-              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
-
-              GradientDrawable bg(int col, int rad) {
-                  GradientDrawable g = new GradientDrawable();
-                  g.setColor(col);
-                  g.setCornerRadius(dp(rad));
-                  return g;
-              }
-
-              String fmt(int h, int m) {
-                  if (p.is24()) return String.format(Locale.US, "%02d:%02d", h, m);
-                  int hh = (h % 12 == 0) ? 12 : h % 12;
-                  return String.format(Locale.US, "%02d:%02d %s", hh, m, h < 12 ? "AM" : "PM");
-              }
-
-              String toneName(int i) {
-                  String ss = s.snd(i);
-                  if (ss.isEmpty()) return "Default alarm tone";
-                  try {
-                      Ringtone r = RingtoneManager.getRingtone(this, Uri.parse(ss));
-                      if (r != null) return r.getTitle(this);
-                  } catch (Exception e) { }
-                  return "Custom tone";
-              }
-
-              void pick(int i) {
-                  Intent in = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
-                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL);
-                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Alarm " + (i + 1) + " sound");
-                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
-                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
-                  Uri def = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-                  String ss = s.snd(i);
-                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, def);
-                  in.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, ss.isEmpty() ? def : Uri.parse(ss));
-                  startActivityForResult(in, 500 + i);
-              }
-
-              @SuppressWarnings("deprecation")
-              @Override protected void onActivityResult(int rc, int res, Intent d) {
-                  super.onActivityResult(rc, res, d);
-                  if (res == RESULT_OK && d != null && rc >= 500 && rc < 500 + AlarmStore.COUNT) {
-                      Uri u = d.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
-                      s.setSnd(rc - 500, u == null ? "" : u.toString());
-                      build();
-                  }
-              }
-
-              @Override protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  s = new AlarmStore(this);
-                  p = new Prefs(this);
-                  ScrollView sv = new ScrollView(this);
-                  sv.setBackgroundColor(0xFF0B0F1A);
-                  root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(dp(14), dp(40), dp(14), dp(24));
-                  sv.addView(root);
-                  setContentView(sv);
-                  build();
-              }
-
-              void build() {
-                  root.removeAllViews();
-                  TextView t = new TextView(this);
-                  t.setText("Alarms");
-                  t.setTextSize(24);
-                  t.setTextColor(0xFFFFFFFF);
-                  t.setPadding(0, 0, 0, dp(12));
-                  root.addView(t);
-                  for (int i = 0; i < AlarmStore.COUNT; i++) root.addView(card(i));
-              }
-
-              View card(final int i) {
-                  LinearLayout card = new LinearLayout(this);
-                  card.setOrientation(LinearLayout.VERTICAL);
-                  card.setPadding(dp(16), dp(14), dp(16), dp(14));
-                  card.setBackground(bg(0xFF151B2B, 16));
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                  lp.bottomMargin = dp(14);
-                  card.setLayoutParams(lp);
-
-                  LinearLayout top = new LinearLayout(this);
-                  top.setGravity(Gravity.CENTER_VERTICAL);
-                  TextView name = new TextView(this);
-                  name.setText("Alarm " + (i + 1));
-                  name.setTextSize(18);
-                  name.setTextColor(0xFF00E5FF);
-                  top.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
-                  Switch sw = new Switch(this);
-                  sw.setChecked(s.on(i));
-                  sw.setOnCheckedChangeListener((v, on) -> {
-                      s.setOn(i, on);
-                      AlarmScheduler.apply(this, i);
-                      build();
-                  });
-                  top.addView(sw);
-                  card.addView(top);
-
-                  TextView time = new TextView(this);
-                  time.setText(fmt(s.hour(i), s.min(i)));
-                  time.setTextSize(34);
-                  time.setTextColor(s.on(i) ? 0xFFFFFFFF : 0xFF7C8599);
-                  time.setPadding(0, dp(4), 0, dp(8));
-                  time.setOnClickListener(v -> new TimePickerDialog(this, (view, h, m) -> {
-                      s.setTime(i, h, m);
-                      s.setOn(i, true);
-                      AlarmScheduler.apply(this, i);
-                      build();
-                  }, s.hour(i), s.min(i), p.is24()).show());
-                  card.addView(time);
-
-                  TextView tone = new TextView(this);
-                  tone.setText("🔔 " + toneName(i) + "  ›");
-                  tone.setTextSize(14);
-                  tone.setTextColor(0xFFBFD0FF);
-                  tone.setSingleLine(true);
-                  tone.setPadding(0, dp(2), 0, dp(10));
-                  tone.setOnClickListener(v -> pick(i));
-                  card.addView(tone);
-
-                  LinearLayout chips = new LinearLayout(this);
-                  for (int k = 0; k < 7; k++) {
-                      final int kk = k;
-                      boolean sel = ((s.days(i) >> k) & 1) == 1;
-                      TextView chip = new TextView(this);
-                      chip.setText(D[k]);
-                      chip.setTextSize(12);
-                      chip.setTextColor(0xFFFFFFFF);
-                      chip.setGravity(Gravity.CENTER);
-                      chip.setPadding(0, dp(10), 0, dp(10));
-                      chip.setBackground(bg(sel ? 0xFF00B0FF : 0xFF2A3350, 10));
-                      LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, -2, 1f);
-                      cl.setMargins(dp(2), 0, dp(2), 0);
-                      chip.setLayoutParams(cl);
-                      chip.setOnClickListener(v -> {
-                          s.setDays(i, s.days(i) ^ (1 << kk));
-                          AlarmScheduler.apply(this, i);
-                          build();
-                      });
-                      chips.addView(chip);
-                  }
-                  card.addView(chips);
-
-                  TextView hint = new TextView(this);
-                  hint.setTextSize(13);
-                  hint.setTextColor(0xFF9AA4BD);
-                  hint.setPadding(0, dp(8), 0, 0);
-                  if (s.on(i)) {
-                      long t = AlarmScheduler.next(s.hour(i), s.min(i), s.days(i));
-                      String when = t < 0 ? "" : new SimpleDateFormat("EEE, dd MMM", Locale.getDefault()).format(new Date(t))
-                          + " " + fmt(s.hour(i), s.min(i));
-                      hint.setText("Next: " + when + (s.days(i) == 0 ? "  (once)" : ""));
-                  } else {
-                      hint.setText("Off");
-                  }
-                  card.addView(hint);
-                  return card;
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/BootReceiver.java <<'EOF'
-          package com.clock3d.app;
-          import android.content.BroadcastReceiver;
-          import android.content.Context;
-          import android.content.Intent;
-
-          public class BootReceiver extends BroadcastReceiver {
-              @Override public void onReceive(Context c, Intent in) {
-                  for (int i = 0; i < AlarmStore.COUNT; i++) AlarmScheduler.apply(c, i);
-                  ClockWidget.refresh(c);
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/ClockRenderer.java <<'EOF'
-          package com.clock3d.app;
-          import android.graphics.*;
-          import java.text.SimpleDateFormat;
-          import java.util.*;
-
-          public class ClockRenderer {
-              public static final String[] NAMES = {"Neon Blue", "Royal Gold", "Emerald", "Crimson", "Steel Silver"};
-              // rimLight, rimDark, dialCenter, dialEdge, hands, accent
-              static final int[][] P = {
-                  {0xFF7FE9FF, 0xFF0A4A8C, 0xFF1B2A4A, 0xFF050B18, 0xFFBFF3FF, 0xFF00E5FF},
-                  {0xFFFFE9A0, 0xFF8A5A00, 0xFF3A2A10, 0xFF120C03, 0xFFFFE08A, 0xFFFFB300},
-                  {0xFFA5FFD0, 0xFF05603A, 0xFF0F3B2C, 0xFF031510, 0xFFC8FFE6, 0xFF00E676},
-                  {0xFFFF9A9A, 0xFF7A0010, 0xFF4A1018, 0xFF180306, 0xFFFFD0D0, 0xFFFF1744},
-                  {0xFFFFFFFF, 0xFF4A5560, 0xFF3C4650, 0xFF12171C, 0xFFEEF3F8, 0xFF90A4AE}};
-
-              static void txt(Canvas c, String s, float x, float y, Paint tp, int fill, boolean outline) {
-                  if (outline) {
-                      tp.setStyle(Paint.Style.STROKE);
-                      tp.setStrokeWidth(tp.getTextSize() * 0.09f);
-                      tp.setColor(0xCCFFFFFF);
-                      c.drawText(s, x, y, tp);
-                  }
-                  tp.setStyle(Paint.Style.FILL);
-                  tp.setColor(fill);
-                  c.drawText(s, x, y, tp);
-              }
-
-              static void hand(Canvas c, Paint pt, float cx, float cy, float deg, float len, float wd, int col, float r) {
-                  double a = Math.toRadians(deg);
-                  pt.setStyle(Paint.Style.STROKE);
-                  pt.setStrokeCap(Paint.Cap.ROUND);
-                  pt.setStrokeWidth(wd);
-                  pt.setColor(col);
-                  pt.setShadowLayer(r * 0.03f, r * 0.015f, r * 0.02f, 0x99000000);
-                  c.drawLine(cx, cy, cx + (float) Math.sin(a) * len, cy - (float) Math.cos(a) * len, pt);
-                  pt.clearShadowLayer();
-              }
-
-              public static void draw(Canvas c, float w, float h, int face, boolean widget, Prefs p) {
-                  draw(c, w, h, face, widget, p, true);
-              }
-
-              // hands == false: widget dial only (native AnalogClock view draws the hands on top)
-              public static void draw(Canvas c, float w, float h, int face, boolean widget, Prefs p, boolean hands) {
-                  int[] pal = P[((face % 5) + 5) % 5];
-                  Calendar cal = Calendar.getInstance();
-                  cal.add(Calendar.MINUTE, p.offset());
-                  int H = cal.get(Calendar.HOUR_OF_DAY), M = cal.get(Calendar.MINUTE), S = cal.get(Calendar.SECOND);
-                  float r, cx = w / 2f, cy;
-                  if (widget) { r = Math.min(w, h) / 2f * 0.92f; cy = h / 2f; }
-                  else { r = Math.min(w / 2f * 0.92f, h * 0.36f); cy = h * 0.40f; }
-                  Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-                  if (widget) { // widget: plain white dial inside the rim (outside the rim stays transparent)
-                      pt.setStyle(Paint.Style.FILL);
-                      pt.setColor(0xFFFFFFFF);
-                      c.drawCircle(cx, cy, r, pt);
-                  } else {
-                      pt.setStyle(Paint.Style.FILL);
-                      pt.setShader(new RadialGradient(cx - r * 0.3f, cy - r * 0.3f, r * 1.3f, pal[2], pal[3], Shader.TileMode.CLAMP));
-                      c.drawCircle(cx, cy, r, pt);
-                      pt.setShader(null);
-                  }
-                  // 3D rim
-                  pt.setStyle(Paint.Style.STROKE);
-                  pt.setStrokeWidth(widget ? r * 0.15f : r * 0.09f);
-                  pt.setShader(new LinearGradient(cx - r, cy - r, cx + r, cy + r, pal[0], pal[1], Shader.TileMode.CLAMP));
-                  pt.setShadowLayer(r * 0.05f, r * 0.02f, r * 0.04f, 0xAA000000);
-                  c.drawCircle(cx, cy, r, pt);
-                  pt.setShader(null);
-                  pt.clearShadowLayer();
-                  pt.setStrokeWidth(r * 0.012f);
-                  pt.setColor(0x66FFFFFF);
-                  c.drawCircle(cx, cy, r * (widget ? 0.90f : 0.93f), pt);
-
-                  // ticks
-                  pt.setStrokeCap(Paint.Cap.ROUND);
-                  for (int i = 0; i < 60; i++) {
-                      boolean big = i % 5 == 0;
-                      pt.setColor(widget ? (big ? 0xFF1B2330 : 0x881B2330) : (big ? pal[4] : ((pal[4] & 0x00FFFFFF) | 0x88000000)));
-                      pt.setStrokeWidth(widget ? (big ? r * 0.05f : r * 0.022f) : (big ? r * 0.03f : r * 0.012f));
-                      double a = Math.toRadians(i * 6);
-                      float r1 = r * (big ? 0.80f : 0.85f), r2 = r * 0.89f;
-                      c.drawLine(cx + (float) Math.sin(a) * r1, cy - (float) Math.cos(a) * r1,
-                                 cx + (float) Math.sin(a) * r2, cy - (float) Math.cos(a) * r2, pt);
-                  }
-                  Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  tp.setTypeface(Typeface.DEFAULT_BOLD);
-                  if (!widget) {
-                      tp.setTextAlign(Paint.Align.CENTER);
-                      tp.setTextSize(r * 0.14f);
-                      for (int i = 1; i <= 12; i++) {
-                          double a = Math.toRadians(i * 30);
-                          float x = cx + (float) Math.sin(a) * r * 0.68f;
-                          float y = cy - (float) Math.cos(a) * r * 0.68f + tp.getTextSize() * 0.35f;
-                          txt(c, String.valueOf(i), x, y, tp, pal[4], false);
-                      }
-                  }
-
-                  // digital time (app only; widget uses live TextClock views)
-                  if (!widget) {
-                  float ts = widget ? r * 0.26f : r * 0.30f;
-                  float ty = widget ? cy + r * 0.55f : cy + r + ts * 1.3f;
-                  boolean is24 = p.is24();
-                  int hh = is24 ? H : ((H % 12 == 0) ? 12 : H % 12);
-                  List<String> parts = new ArrayList<>();
-                  List<Integer> cols = new ArrayList<>();
-                  List<Float> sizes = new ArrayList<>();
-                  parts.add(String.format(Locale.US, "%02d", hh)); cols.add(widget ? 0xFFFF1744 : pal[4]); sizes.add(ts);
-                  parts.add(":"); cols.add(widget ? 0xFF666666 : pal[5]); sizes.add(ts);
-                  parts.add(String.format(Locale.US, "%02d", M)); cols.add(widget ? 0xFF00C853 : pal[4]); sizes.add(ts);
-                  if (p.showSec()) {
-                      parts.add(":"); cols.add(widget ? 0xFF666666 : pal[5]); sizes.add(ts);
-                      parts.add(String.format(Locale.US, "%02d", S)); cols.add(widget ? 0xFF000000 : pal[5]); sizes.add(ts);
-                  }
-                  if (!is24) { parts.add(H < 12 ? " AM" : " PM"); cols.add(widget ? 0xFF444444 : pal[5]); sizes.add(ts * 0.4f); }
-                  tp.setTextAlign(Paint.Align.LEFT);
-                  float total = 0;
-                  for (int i = 0; i < parts.size(); i++) { tp.setTextSize(sizes.get(i)); total += tp.measureText(parts.get(i)); }
-                  float x = cx - total / 2f;
-                  for (int i = 0; i < parts.size(); i++) {
-                      tp.setTextSize(sizes.get(i));
-                      txt(c, parts.get(i), x, ty, tp, cols.get(i), widget);
-                      x += tp.measureText(parts.get(i));
-                  }
-                  if (p.showDate()) {
-                      tp.setTextAlign(Paint.Align.CENTER);
-                      tp.setTextSize(ts * 0.42f);
-                      String d = new SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault()).format(cal.getTime());
-                      txt(c, d, cx, ty + ts * 0.6f, tp, widget ? 0xFF222222 : pal[4], widget);
-                  }
-
-                  }
-
-                  // analog hands
-                  float mins = M + S / 60f;
-                  float hrs = (H % 12) + mins / 60f;
-                  if (!widget) {
-                      hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.07f, pal[4], r);
-                      hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.045f, pal[4], r);
-                      if (p.showSec()) hand(c, pt, cx, cy, S * 6, r * 0.76f, r * 0.015f, pal[5], r);
-                      pt.setStyle(Paint.Style.FILL);
-                      pt.setColor(pal[5]);
-                      c.drawCircle(cx, cy, r * 0.05f, pt);
-                  } else if (hands) { // same look as the native hand drawables (bold white with dark outline)
-                      hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.169f, 0xFFFFFFFF, r);
-                      hand(c, pt, cx, cy, hrs * 30, r * 0.45f, r * 0.109f, 0xFF1B2330, r);
-                      hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.129f, 0xFFFFFFFF, r);
-                      hand(c, pt, cx, cy, mins * 6, r * 0.68f, r * 0.080f, 0xFF1B2330, r);
-                      pt.setStyle(Paint.Style.FILL);
-                      pt.setColor(0xFFFF1744);
-                      c.drawCircle(cx, cy, r * 0.09f, pt);
-                  }
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/ClockView.java <<'EOF'
-          package com.clock3d.app;
-          import android.content.Context;
-          import android.graphics.Canvas;
-          import android.view.View;
-          public class ClockView extends View {
-              private final Prefs prefs;
-              public ClockView(Context c) {
-                  super(c);
-                  prefs = new Prefs(c);
-                  setLayerType(LAYER_TYPE_SOFTWARE, null);
-              }
-              @Override protected void onDraw(Canvas canvas) {
-                  ClockRenderer.draw(canvas, getWidth(), getHeight(), prefs.face(), false, prefs);
-                  postInvalidateDelayed(200);
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/ClockWidget.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.AlarmManager;
-          import android.app.PendingIntent;
-          import android.appwidget.AppWidgetManager;
-          import android.appwidget.AppWidgetProvider;
-          import android.content.ComponentName;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.graphics.Bitmap;
-          import android.os.Build;
-          import android.view.View;
-          import android.widget.RemoteViews;
-          import java.util.Calendar;
-          import java.util.Locale;
-          import java.util.TimeZone;
-
-          public class ClockWidget extends AppWidgetProvider {
-              static final String NEXT = "com.clock3d.app.NEXT", PREV = "com.clock3d.app.PREV",
-                  TICK = "com.clock3d.app.TICK", DAY = "com.clock3d.app.DAY";
-
-              @Override public void onReceive(Context c, Intent i) {
-                  String a = i.getAction();
-                  if (NEXT.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() + 1); refresh(c); return; }
-                  if (PREV.equals(a)) { Prefs p = new Prefs(c); p.setFace(p.face() - 1); refresh(c); return; }
-                  if (TICK.equals(a)) { tick(c); return; }
-                  if (DAY.equals(a)) { refresh(c); return; }
-                  super.onReceive(c, i);
-              }
-
-              @Override public void onUpdate(Context c, AppWidgetManager m, int[] ids) { refresh(c); }
-              @Override public void onEnabled(Context c) { refresh(c); }
-              @Override public void onDisabled(Context c) {
-                  AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-                  am.cancel(pi(c, TICK, 9));
-                  am.cancel(pi(c, DAY, 10));
-              }
-
-              static PendingIntent pi(Context c, String a, int code) {
-                  Intent i = new Intent(c, ClockWidget.class).setAction(a);
-                  return PendingIntent.getBroadcast(c, code, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-              }
-
-              static void fmt(RemoteViews rv, int id, String f) {
-                  rv.setCharSequence(id, "setFormat12Hour", f);
-                  rv.setCharSequence(id, "setFormat24Hour", f);
-              }
-
-              // timezone id = device offset + user time adjustment (digits tick live inside TextClock)
-              static String tzId(int adjustMin) {
-                  int off = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000 + adjustMin;
-                  int a = Math.min(Math.abs(off), 23 * 60 + 59);
-                  return String.format(Locale.US, "GMT%s%02d:%02d", off < 0 ? "-" : "+", a / 60, a % 60);
-              }
-
-              // light timer tick: re-sync the seconds needle (tiny partial update); full redraw once a minute if hands are drawn by us
-              static void tick(Context c) {
-                  Prefs p = new Prefs(c);
-                  long minute = System.currentTimeMillis() / 60000;
-                  if (p.offset() != 0 && p.lastFull() != minute) { refresh(c); return; }
-                  AppWidgetManager m = AppWidgetManager.getInstance(c);
-                  int[] ids = m.getAppWidgetIds(new ComponentName(c, ClockWidget.class));
-                  if (ids.length == 0) return;
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
-                      rv.setDisplayedChild(R.id.flip, Calendar.getInstance().get(Calendar.SECOND));
-                      m.partiallyUpdateAppWidget(ids, rv);
-                      schedule(c);
-                  } else {
-                      refresh(c);
-                  }
-              }
-
-              public static void refresh(Context c) {
-                  AppWidgetManager m = AppWidgetManager.getInstance(c);
-                  int[] ids = m.getAppWidgetIds(new ComponentName(c, ClockWidget.class));
-                  if (ids.length == 0) return;
-                  Prefs p = new Prefs(c);
-                  int col = DashRenderer.theme(p.face());
-
-                  // No time adjustment: the system AnalogClock view draws hour/minute hands by itself (always accurate).
-                  // With a time adjustment the hands are drawn into the dial bitmap instead.
-                  boolean nativeHands = p.offset() == 0;
-                  RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.widget);
-                  rv.setImageViewBitmap(R.id.img, DashRenderer.dial(300, col, p, !nativeHands));
-                  Bitmap tach = DashRenderer.gauge(220, col, 27, 5);
-                  rv.setImageViewBitmap(R.id.tach, tach);
-                  Bitmap small = DashRenderer.gauge(180, col, 15, 3);
-                  rv.setImageViewBitmap(R.id.dateg, small);
-                  rv.setImageViewBitmap(R.id.yearg, small);
-                  Calendar cal = Calendar.getInstance();
-                  cal.add(Calendar.MINUTE, p.offset());
-                  rv.setImageViewBitmap(R.id.days, DashRenderer.days(cal.get(Calendar.DAY_OF_WEEK) % 7, col)); // Sat=0 ... Fri=6
-                  rv.setViewVisibility(R.id.analog, nativeHands ? View.VISIBLE : View.GONE);
-
-                  // Seconds needle: Android 12+ uses the native second hand; older versions use a 60-frame flipper.
-                  boolean useFlip = !(Build.VERSION.SDK_INT >= 31 && nativeHands);
-                  rv.setViewVisibility(R.id.flip, useFlip ? View.VISIBLE : View.GONE);
-                  if (useFlip) rv.setDisplayedChild(R.id.flip, Calendar.getInstance().get(Calendar.SECOND));
-
-                  boolean is24 = p.is24();
-                  fmt(rv, R.id.hh, is24 ? "HH" : "hh");
-                  fmt(rv, R.id.mm, "mm");
-                  fmt(rv, R.id.ss, "ss");
-                  fmt(rv, R.id.ap, "a");
-                  fmt(rv, R.id.dt, "dd MMM");
-                  fmt(rv, R.id.yr, "yyyy");
-                  String tz = tzId(p.offset());
-                  int[] tcs = {R.id.hh, R.id.mm, R.id.ss, R.id.ap, R.id.dt, R.id.yr};
-                  for (int id : tcs) rv.setString(id, "setTimeZone", tz);
-                  rv.setTextColor(R.id.dt, col);
-                  rv.setTextColor(R.id.yr, col);
-                  rv.setViewVisibility(R.id.ss, p.showSec() ? View.VISIBLE : View.GONE);
-                  rv.setViewVisibility(R.id.ap, is24 ? View.GONE : View.VISIBLE);
-                  rv.setViewVisibility(R.id.dt, p.showDate() ? View.VISIBLE : View.GONE);
-                  rv.setViewVisibility(R.id.yr, p.showDate() ? View.VISIBLE : View.GONE);
-
-                  rv.setOnClickPendingIntent(R.id.prev, pi(c, PREV, 1));
-                  rv.setOnClickPendingIntent(R.id.next, pi(c, NEXT, 2));
-                  PendingIntent open = PendingIntent.getActivity(c, 3, new Intent(c, MainActivity.class),
-                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                  rv.setOnClickPendingIntent(R.id.dialBox, open);
-                  rv.setOnClickPendingIntent(R.id.tach, open);
-                  m.updateAppWidget(ids, rv);
-                  p.setLastFull(System.currentTimeMillis() / 60000);
-                  if (useFlip) schedule(c);
-                  else ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).cancel(pi(c, TICK, 9));
-                  scheduleMidnight(c, p);
-              }
-
-              static void setAlarm(Context c, long at, PendingIntent pi) {
-                  AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-                  try {
-                      am.setExact(AlarmManager.RTC, at, pi);
-                  } catch (SecurityException e) {
-                      am.set(AlarmManager.RTC, at, pi);
-                  }
-              }
-
-              // Non-waking alarm every 10 s (only fires while the phone is awake; a missed one fires right when it wakes up).
-              static void schedule(Context c) {
-                  long now = System.currentTimeMillis();
-                  setAlarm(c, now + 10000 - (now % 10000) + 150, pi(c, TICK, 9));
-              }
-
-              // one alarm per day so the lit weekday box changes at midnight
-              static void scheduleMidnight(Context c, Prefs p) {
-                  Calendar t = Calendar.getInstance();
-                  t.add(Calendar.MINUTE, p.offset());
-                  t.add(Calendar.DAY_OF_YEAR, 1);
-                  t.set(Calendar.HOUR_OF_DAY, 0);
-                  t.set(Calendar.MINUTE, 0);
-                  t.set(Calendar.SECOND, 1);
-                  t.set(Calendar.MILLISECOND, 0);
-                  setAlarm(c, t.getTimeInMillis() - p.offset() * 60000L, pi(c, DAY, 10));
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/DashRenderer.java <<'EOF'
-          package com.clock3d.app;
-          import android.graphics.*;
-          import java.util.Calendar;
-
-          // Car-dashboard style widget drawing: gauges, speedometer-like analog dial and weekday boxes.
-          public class DashRenderer {
-              public static final int[] THEME = {0xFF00E5FF, 0xFFFFB300, 0xFF39FF14, 0xFFFF3D3D, 0xFFB0BEC5};
-              static final String[] DAYS = {"SAT", "SUN", "MON", "TUE", "WED", "THU", "FRI"};
-
-              public static int theme(int face) { return THEME[((face % 5) + 5) % 5]; }
-
-              static int alpha(int col, int a) { return (col & 0x00FFFFFF) | (a << 24); }
-
-              // ring open at the bottom with ticks (last ones red), like a tachometer
-              public static Bitmap gauge(int s, int col, int ticks, int red) {
-                  Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
-                  Canvas c = new Canvas(b);
-                  float cx = s / 2f, r = s / 2f * 0.92f;
-                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  p.setStyle(Paint.Style.STROKE);
-                  p.setStrokeCap(Paint.Cap.ROUND);
-                  p.setStrokeWidth(s * 0.012f);
-                  p.setColor(alpha(col, 90));
-                  float ir = r * 0.70f;
-                  c.drawArc(new RectF(cx - ir, cx - ir, cx + ir, cx + ir), 135, 270, false, p);
-                  for (int i = 0; i < ticks; i++) {
-                      float a = (float) Math.toRadians(135 + 270f * i / (ticks - 1));
-                      boolean hot = i >= ticks - red;
-                      boolean major = i % 3 == 0;
-                      p.setColor(hot ? 0xFFFF2A2A : col);
-                      p.setStrokeWidth(s * (major ? 0.030f : 0.018f));
-                      float r1 = r * (major ? 0.76f : 0.82f), r2 = r * 0.95f;
-                      c.drawLine(cx + (float) Math.cos(a) * r1, cx + (float) Math.sin(a) * r1,
-                                 cx + (float) Math.cos(a) * r2, cx + (float) Math.sin(a) * r2, p);
-                  }
-                  return b;
-              }
-
-              static void hand(Canvas c, Paint pt, float cx, float deg, float len, float wd, int col) {
-                  double a = Math.toRadians(deg);
-                  pt.setStyle(Paint.Style.STROKE);
-                  pt.setStrokeCap(Paint.Cap.ROUND);
-                  pt.setStrokeWidth(wd);
-                  pt.setColor(col);
-                  c.drawLine(cx, cx, cx + (float) Math.sin(a) * len, cx - (float) Math.cos(a) * len, pt);
-              }
-
-              // speedometer-like analog dial. hands == true only when the time is adjusted (otherwise the native AnalogClock draws them)
-              public static Bitmap dial(int s, int col, Prefs p, boolean hands) {
-                  Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
-                  Canvas c = new Canvas(b);
-                  float cx = s / 2f, r = s / 2f * 0.92f;
-                  Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  RectF rf = new RectF(cx - r * 0.90f, cx - r * 0.90f, cx + r * 0.90f, cx + r * 0.90f);
-                  pt.setStyle(Paint.Style.STROKE);
-                  pt.setStrokeCap(Paint.Cap.BUTT);
-                  // glowing thick band
-                  pt.setStrokeWidth(r * 0.16f);
-                  pt.setColor(alpha(col, 120));
-                  pt.setMaskFilter(new BlurMaskFilter(r * 0.08f, BlurMaskFilter.Blur.NORMAL));
-                  c.drawArc(rf, 135, 270, false, pt);
-                  pt.setMaskFilter(null);
-                  pt.setStrokeWidth(r * 0.11f);
-                  pt.setColor(col);
-                  c.drawArc(rf, 135, 270, false, pt);
-                  // ticks
-                  pt.setStrokeCap(Paint.Cap.ROUND);
-                  for (int i = 0; i < 60; i++) {
-                      boolean big = i % 5 == 0;
-                      pt.setColor(big ? col : alpha(col, 170));
-                      pt.setStrokeWidth(big ? r * 0.035f : r * 0.016f);
-                      double a = Math.toRadians(i * 6);
-                      float r1 = r * (big ? 0.68f : 0.74f), r2 = r * 0.80f;
-                      c.drawLine(cx + (float) Math.sin(a) * r1, cx - (float) Math.cos(a) * r1,
-                                 cx + (float) Math.sin(a) * r2, cx - (float) Math.cos(a) * r2, pt);
-                  }
-                  // numbers 1..12
-                  Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  tp.setTextAlign(Paint.Align.CENTER);
-                  tp.setTypeface(Typeface.DEFAULT_BOLD);
-                  tp.setTextSize(r * 0.17f);
-                  tp.setColor(col);
-                  for (int i = 1; i <= 12; i++) {
-                      double a = Math.toRadians(i * 30);
-                      c.drawText(String.valueOf(i), cx + (float) Math.sin(a) * r * 0.52f,
-                                 cx - (float) Math.cos(a) * r * 0.52f + tp.getTextSize() * 0.35f, tp);
-                  }
-                  if (hands) {
-                      Calendar cal = Calendar.getInstance();
-                      cal.add(Calendar.MINUTE, p.offset());
-                      int H = cal.get(Calendar.HOUR_OF_DAY), M = cal.get(Calendar.MINUTE), S = cal.get(Calendar.SECOND);
-                      float mins = M + S / 60f, hrs = (H % 12) + mins / 60f;
-                      hand(c, pt, cx, hrs * 30, r * 0.40f, r * 0.129f, 0xFF000000);
-                      hand(c, pt, cx, hrs * 30, r * 0.40f, r * 0.089f, 0xFFF2FFF0);
-                      hand(c, pt, cx, mins * 6, r * 0.62f, r * 0.100f, 0xFF000000);
-                      hand(c, pt, cx, mins * 6, r * 0.62f, r * 0.064f, 0xFFF2FFF0);
-                  }
-                  return b;
-              }
-
-              // seven stacked weekday boxes Sat..Fri, today's box lit
-              public static Bitmap days(int idx, int col) {
-                  Bitmap b = Bitmap.createBitmap(80, 358, Bitmap.Config.ARGB_8888);
-                  Canvas c = new Canvas(b);
-                  Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  Paint st = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  st.setStyle(Paint.Style.STROKE);
-                  st.setStrokeWidth(2.5f);
-                  Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  tp.setTextAlign(Paint.Align.CENTER);
-                  tp.setTypeface(Typeface.DEFAULT_BOLD);
-                  tp.setTextSize(25f);
-                  for (int i = 0; i < 7; i++) {
-                      float top = i * 52f;
-                      RectF rf = new RectF(3, top + 1.5f, 77, top + 46);
-                      boolean on = i == idx;
-                      f.setColor(on ? col : 0xFF0C120C);
-                      c.drawRoundRect(rf, 8, 8, f);
-                      st.setColor(on ? col : alpha(col, 120));
-                      c.drawRoundRect(rf, 8, 8, st);
-                      tp.setColor(on ? 0xFF000000 : alpha(col, 210));
-                      c.drawText(DAYS[i], 40, top + 23f + 9f, tp);
-                  }
-                  return b;
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/MainActivity.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.Activity;
-          import android.content.Intent;
-          import android.graphics.Color;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.view.Gravity;
-          import android.widget.*;
-
-          public class MainActivity extends Activity {
-              Prefs p;
-              TextView name;
-
-              Button btn(String t) {
-                  Button b = new Button(this);
-                  b.setText(t);
-                  b.setAllCaps(false);
-                  b.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-                  return b;
-              }
-
-              @Override protected void onCreate(Bundle s) {
-                  super.onCreate(s);
-                  p = new Prefs(this);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(0xFF0B0F1A);
-                  root.setPadding(16, 48, 16, 24);
-                  name = new TextView(this);
-                  name.setTextColor(Color.WHITE);
-                  name.setTextSize(20);
-                  name.setGravity(Gravity.CENTER);
-                  root.addView(name);
-                  ClockView cv = new ClockView(this);
-                  root.addView(cv, new LinearLayout.LayoutParams(-1, 0, 1f));
-                  LinearLayout row = new LinearLayout(this);
-                  Button prev = btn("◀ Previous"), set = btn("⚙ Settings"), next = btn("Next ▶");
-                  row.addView(prev); row.addView(set); row.addView(next);
-                  root.addView(row);
-                  Button alarm = btn("⏰ Alarm");
-                  alarm.setOnClickListener(v -> startActivity(new Intent(this, AlarmsActivity.class)));
-                  LinearLayout row2 = new LinearLayout(this);
-                  row2.addView(alarm);
-                  Button sw = btn("⏱ Stopwatch");
-                  sw.setOnClickListener(v -> startActivity(new Intent(this, StopwatchActivity.class)));
-                  row2.addView(sw);
-                  root.addView(row2);
-                  prev.setOnClickListener(v -> { p.setFace(p.face() - 1); upd(); });
-                  next.setOnClickListener(v -> { p.setFace(p.face() + 1); upd(); });
-                  set.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
-                  setContentView(root);
-                  if (Build.VERSION.SDK_INT >= 33
-                      && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
-                  }
-              }
-
-              void upd() {
-                  name.setText((p.face() + 1) + "/5  " + ClockRenderer.NAMES[p.face()]);
-                  ClockWidget.refresh(this);
-              }
-
-              @Override protected void onResume() { super.onResume(); upd(); }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/Prefs.java <<'EOF'
-          package com.clock3d.app;
-          import android.content.Context;
-          import android.content.SharedPreferences;
-          public class Prefs {
-              private final SharedPreferences sp;
-              public Prefs(Context c) { sp = c.getApplicationContext().getSharedPreferences("clock", 0); }
-              public int face() { return sp.getInt("face", 2); }
-              public void setFace(int f) { sp.edit().putInt("face", ((f % 5) + 5) % 5).apply(); }
-              public boolean is24() { return sp.getBoolean("is24", false); }
-              public void set24(boolean v) { sp.edit().putBoolean("is24", v).apply(); }
-              public boolean showSec() { return sp.getBoolean("sec", true); }
-              public void setShowSec(boolean v) { sp.edit().putBoolean("sec", v).apply(); }
-              public boolean showDate() { return sp.getBoolean("date", true); }
-              public void setShowDate(boolean v) { sp.edit().putBoolean("date", v).apply(); }
-              public long lastFull() { return sp.getLong("lastfull", 0); }
-              public void setLastFull(long v) { sp.edit().putLong("lastfull", v).apply(); }
-              public int offset() { return sp.getInt("offset", 0); }
-              public void setOffset(int m) { sp.edit().putInt("offset", m).apply(); }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/SettingsActivity.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.Activity;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.widget.*;
-
-          public class SettingsActivity extends Activity {
-              Prefs p;
-              TextView off;
-
-              Switch sw(String t, boolean v, CompoundButton.OnCheckedChangeListener l) {
-                  Switch s = new Switch(this);
-                  s.setText(t); s.setTextColor(0xFFFFFFFF); s.setTextSize(18);
-                  s.setChecked(v); s.setOnCheckedChangeListener(l);
-                  s.setPadding(0, 24, 0, 24);
-                  return s;
-              }
-
-              Button btn(String t, int delta) {
-                  Button b = new Button(this);
-                  b.setText(t); b.setAllCaps(false);
-                  b.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-                  b.setOnClickListener(v -> {
-                      p.setOffset(delta == 0 ? 0 : p.offset() + delta);
-                      showOff();
-                      ClockWidget.refresh(this);
-                  });
-                  return b;
-              }
-
-              void showOff() {
-                  int o = p.offset(), a = Math.abs(o);
-                  off.setText("Time adjustment: " + (o < 0 ? "-" : "+") + (a / 60) + "h " + (a % 60) + "m");
-              }
-
-              @Override protected void onCreate(Bundle s) {
-                  super.onCreate(s);
-                  p = new Prefs(this);
-                  ScrollView sv = new ScrollView(this);
-                  sv.setBackgroundColor(0xFF0B0F1A);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(48, 96, 48, 48);
-                  sv.addView(root);
-                  TextView title = new TextView(this);
-                  title.setText("Settings"); title.setTextSize(24); title.setTextColor(0xFFFFFFFF);
-                  root.addView(title);
-                  root.addView(sw("24-hour format", p.is24(), (v, on) -> { p.set24(on); ClockWidget.refresh(this); }));
-                  root.addView(sw("Show seconds", p.showSec(), (v, on) -> { p.setShowSec(on); ClockWidget.refresh(this); }));
-                  root.addView(sw("Show date", p.showDate(), (v, on) -> { p.setShowDate(on); ClockWidget.refresh(this); }));
-                  off = new TextView(this);
-                  off.setTextSize(18); off.setTextColor(0xFFFFFFFF); off.setPadding(0, 32, 0, 8);
-                  root.addView(off);
-                  LinearLayout r1 = new LinearLayout(this);
-                  r1.addView(btn("-1h", -60)); r1.addView(btn("+1h", 60));
-                  r1.addView(btn("-1m", -1)); r1.addView(btn("+1m", 1)); r1.addView(btn("Reset", 0));
-                  root.addView(r1);
-                  TextView about = new TextView(this);
-                  about.setText("About  ›");
-                  about.setTextSize(18);
-                  about.setTextColor(0xFFFFFFFF);
-                  about.setPadding(0, 64, 0, 24);
-                  about.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
-                      .setTitle("About")
-                      .setMessage("App Created By\nAli Nawaz Hamza Topu")
-                      .setPositiveButton("OK", null).show());
-                  root.addView(about);
-                  showOff();
-                  setContentView(sv);
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/java/com/clock3d/app
-          cat > proj/app/src/main/java/com/clock3d/app/StopwatchActivity.java <<'EOF'
-          package com.clock3d.app;
-          import android.app.Activity;
-          import android.content.SharedPreferences;
-          import android.graphics.Typeface;
-          import android.os.Bundle;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.os.SystemClock;
-          import android.view.Gravity;
-          import android.view.WindowManager;
-          import android.widget.*;
-          import java.util.ArrayList;
-          import java.util.List;
-          import java.util.Locale;
-
-          public class StopwatchActivity extends Activity {
-              SharedPreferences sp;
-              TextView disp;
-              LinearLayout lapBox;
-              Button startB, lapB, resetB;
-              final Handler h = new Handler(Looper.getMainLooper());
-              boolean running;
-              long startAt, acc;
-              final List<Long> laps = new ArrayList<>();
-              final Runnable tick = new Runnable() {
-                  @Override public void run() {
-                      disp.setText(fmt(elapsed()));
-                      if (running) h.postDelayed(this, 30);
-                  }
-              };
-
-              static String fmt(long ms) {
-                  long cs = (ms / 10) % 100, s = (ms / 1000) % 60, m = (ms / 60000) % 60, hr = ms / 3600000;
-                  if (hr > 0) return String.format(Locale.US, "%d:%02d:%02d.%02d", hr, m, s, cs);
-                  return String.format(Locale.US, "%02d:%02d.%02d", m, s, cs);
-              }
-
-              long elapsed() { return running ? acc + (SystemClock.elapsedRealtime() - startAt) : acc; }
-
-              void load() {
-                  running = sp.getBoolean("run", false);
-                  startAt = sp.getLong("startAt", 0);
-                  acc = sp.getLong("acc", 0);
-                  laps.clear();
-                  String l = sp.getString("laps", "");
-                  if (!l.isEmpty()) for (String x : l.split(",")) laps.add(Long.parseLong(x));
-                  if (running && startAt > SystemClock.elapsedRealtime()) { running = false; startAt = 0; } // after reboot
-              }
-
-              void save() {
-                  StringBuilder sb = new StringBuilder();
-                  for (int i = 0; i < laps.size(); i++) { if (i > 0) sb.append(','); sb.append(laps.get(i)); }
-                  sp.edit().putBoolean("run", running).putLong("startAt", startAt).putLong("acc", acc)
-                      .putString("laps", sb.toString()).apply();
-              }
-
-              Button btn(String t) {
-                  Button b = new Button(this);
-                  b.setText(t);
-                  b.setAllCaps(false);
-                  b.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-                  return b;
-              }
-
-              void ui() {
-                  startB.setText(running ? "Pause" : (acc > 0 ? "Resume" : "Start"));
-                  lapB.setEnabled(running);
-                  resetB.setEnabled(!running && (acc > 0 || !laps.isEmpty()));
-                  disp.setText(fmt(elapsed()));
-                  lapBox.removeAllViews();
-                  for (int i = laps.size() - 1; i >= 0; i--) {
-                      long split = laps.get(i) - (i > 0 ? laps.get(i - 1) : 0);
-                      TextView t = new TextView(this);
-                      t.setText("Lap " + (i + 1) + "    " + fmt(split) + "    " + fmt(laps.get(i)));
-                      t.setTextColor(0xFFFFFFFF);
-                      t.setTextSize(16);
-                      t.setTypeface(Typeface.MONOSPACE);
-                      t.setPadding(0, 12, 0, 12);
-                      lapBox.addView(t);
-                  }
-              }
-
-              @Override protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  sp = getSharedPreferences("sw", 0);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(0xFF0B0F1A);
-                  root.setPadding(32, 96, 32, 32);
-                  TextView title = new TextView(this);
-                  title.setText("Stopwatch");
-                  title.setTextSize(24);
-                  title.setTextColor(0xFF00E5FF);
-                  title.setGravity(Gravity.CENTER);
-                  root.addView(title);
-                  disp = new TextView(this);
-                  disp.setTextSize(52);
-                  disp.setTextColor(0xFFFFFFFF);
-                  disp.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                  disp.setGravity(Gravity.CENTER);
-                  disp.setPadding(0, 64, 0, 64);
-                  root.addView(disp);
-                  LinearLayout row = new LinearLayout(this);
-                  resetB = btn("Reset"); startB = btn("Start"); lapB = btn("Lap");
-                  row.addView(resetB); row.addView(startB); row.addView(lapB);
-                  root.addView(row);
-                  ScrollView sv = new ScrollView(this);
-                  lapBox = new LinearLayout(this);
-                  lapBox.setOrientation(LinearLayout.VERTICAL);
-                  lapBox.setPadding(0, 32, 0, 0);
-                  sv.addView(lapBox);
-                  root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
-                  setContentView(root);
-
-                  startB.setOnClickListener(v -> {
-                      if (running) { acc = elapsed(); running = false; }
-                      else { startAt = SystemClock.elapsedRealtime(); running = true; h.post(tick); }
-                      save(); ui();
-                  });
-                  lapB.setOnClickListener(v -> { laps.add(elapsed()); save(); ui(); });
-                  resetB.setOnClickListener(v -> { running = false; acc = 0; laps.clear(); save(); ui(); });
-              }
-
-              @Override protected void onResume() {
-                  super.onResume();
-                  load();
-                  ui();
-                  if (running) h.post(tick);
-              }
-
-              @Override protected void onPause() {
-                  super.onPause();
-                  h.removeCallbacks(tick);
-              }
-          }
-          EOF
-          mkdir -p proj/app/src/main/res/drawable
-          cat > proj/app/src/main/res/drawable/dash_bg.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#FF040704"/>
-              <corners android:radius="18dp"/>
-              <stroke android:width="1dp" android:color="#FF1E2A1E"/>
-          </shape>
-          EOF
-          mkdir -p proj/app/src/main/res/drawable
-          cat > proj/app/src/main/res/drawable/ic_launcher.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#FF1B2A4A"
-                  android:pathData="M24,4 H84 A20,20 0 0 1 104,24 V84 A20,20 0 0 1 84,104 H24 A20,20 0 0 1 4,84 V24 A20,20 0 0 1 24,4 Z"/>
-              <path android:fillColor="#FF050B18" android:strokeColor="#FF00E5FF" android:strokeWidth="6"
-                  android:pathData="M54,18 A36,36 0 1 1 53.99,18 Z"/>
-              <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
-                  android:pathData="M54,25 V31 M83,54 H77 M54,83 V77 M25,54 H31"/>
-              <path android:strokeColor="#FFBFF3FF" android:strokeWidth="5" android:strokeLineCap="round"
-                  android:pathData="M54,54 L43,47"/>
-              <path android:strokeColor="#FFBFF3FF" android:strokeWidth="4" android:strokeLineCap="round"
-                  android:pathData="M54,54 L54,31"/>
-              <path android:fillColor="#FFFF1744"
-                  android:pathData="M54,49 A5,5 0 1 1 53.99,49 Z"/>
-          </vector>
-          EOF
-          mkdir -p proj/app/src/main/res/drawable
-          cat > proj/app/src/main/res/drawable/w_dial.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="200dp" android:height="200dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#00000000" android:pathData="M0,0h1v1h-1z"/>
-          </vector>
-          EOF
-          mkdir -p proj/app/src/main/res/drawable
-          cat > proj/app/src/main/res/drawable/w_hour.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="200dp" android:height="200dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FF000000" android:strokeWidth="6.4" android:strokeLineCap="round" android:pathData="M54,54 L54,34.1"/>
-              <path android:strokeColor="#FFF2FFF0" android:strokeWidth="4.4" android:strokeLineCap="round" android:pathData="M54,54 L54,34.1"/>
-          </vector>
-          EOF
-          mkdir -p proj/app/src/main/res/drawable
-          cat > proj/app/src/main/res/drawable/w_min.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="200dp" android:height="200dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FF000000" android:strokeWidth="5.0" android:strokeLineCap="round" android:pathData="M54,54 L54,23.2"/>
-              <path android:strokeColor="#FFF2FFF0" android:strokeWidth="3.2" android:strokeLineCap="round" android:pathData="M54,54 L54,23.2"/>
-          </vector>
-          EOF
-          mkdir -p proj/app/src/main/res/drawable
-          cat > proj/app/src/main/res/drawable/w_needle.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="200dp" android:height="200dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FFFF8A00" android:strokeWidth="2.2" android:strokeLineCap="round" android:pathData="M54,63 L54,14.2"/>
-              <path android:strokeColor="#FFFF2A2A" android:strokeWidth="2.2" android:strokeLineCap="round" android:pathData="M54,30 L54,14.2"/>
-              <path android:fillColor="#FF0B0B0B" android:strokeColor="#FFFF3030" android:strokeWidth="1.8"
-                  android:pathData="M54,48 A6,6 0 1 1 53.99,48 Z"/>
-          </vector>
-          EOF
-          mkdir -p proj/app/src/main/res/layout-v31
-          cat > proj/app/src/main/res/layout-v31/widget.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:id="@+id/root" android:background="@drawable/dash_bg" android:padding="4dp"
-              android:layout_width="match_parent" android:layout_height="match_parent">
-              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
-                  android:orientation="horizontal" android:gravity="center_vertical">
-                  <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.0">
-                      <ImageView android:id="@+id/tach" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                      <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:layout_gravity="center" android:orientation="vertical" android:gravity="center">
-                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
-                          <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFF1744"
-                              android:format12Hour="hh" android:format24Hour="hh"/>
-                              <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                                  android:text=":" android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFAAAAAA"/>
-                          <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF00E676"
-                              android:format12Hour="mm" android:format24Hour="mm"/>
-                          </LinearLayout>
-                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
-                          <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="13sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
-                              android:format12Hour="ss" android:format24Hour="ss"/>
-                          <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="9sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
-                              android:format12Hour="a" android:format24Hour="a" android:paddingLeft="3dp"/>
-                          </LinearLayout>
-                      </LinearLayout>
-                  </FrameLayout>
-                  <FrameLayout android:id="@+id/dialBox" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.25">
-                      <ImageView android:id="@+id/img" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                      <AnalogClock android:id="@+id/analog" android:layout_width="match_parent" android:layout_height="match_parent"
-                          android:dial="@drawable/w_dial"
-                          android:hand_hour="@drawable/w_hour"
-                          android:hand_minute="@drawable/w_min"
-                      android:hand_second="@drawable/w_needle"/>
-                      <ViewFlipper android:id="@+id/flip" android:layout_width="match_parent" android:layout_height="match_parent"
-                          android:autoStart="true" android:flipInterval="1000">
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="0"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="6"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="12"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="18"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="24"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="30"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="36"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="42"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="48"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="54"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="60"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="66"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="72"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="78"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="84"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="90"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="96"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="102"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="108"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="114"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="120"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="126"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="132"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="138"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="144"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="150"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="156"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="162"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="168"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="174"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="180"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="186"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="192"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="198"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="204"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="210"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="216"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="222"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="228"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="234"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="240"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="246"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="252"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="258"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="264"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="270"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="276"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="282"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="288"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="294"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="300"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="306"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="312"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="318"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="324"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="330"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="336"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="342"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="348"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="354"/>
-                      </ViewFlipper>
-                  </FrameLayout>
-                  <ImageView android:id="@+id/days" android:layout_width="0dp" android:layout_height="match_parent"
-                      android:layout_weight="0.32" android:scaleType="fitCenter" android:padding="2dp"/>
-                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.85"
-                      android:orientation="vertical">
-                      <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-                          <ImageView android:id="@+id/dateg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                          <TextClock android:id="@+id/dt" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="11sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF39FF14"
-                              android:format12Hour="dd MMM" android:format24Hour="dd MMM" android:layout_gravity="center" android:textAllCaps="true"/>
-                      </FrameLayout>
-                      <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-                          <ImageView android:id="@+id/yearg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                          <TextClock android:id="@+id/yr" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="13sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF39FF14"
-                              android:format12Hour="yyyy" android:format24Hour="yyyy" android:layout_gravity="center"/>
-                      </FrameLayout>
-                  </LinearLayout>
-              </LinearLayout>
-              <TextView android:id="@+id/prev" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:layout_gravity="bottom|start" android:padding="4dp" android:text="‹" android:textSize="20sp"
-                  android:textColor="#99FFFFFF"/>
-              <TextView android:id="@+id/next" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:layout_gravity="bottom|end" android:padding="4dp" android:text="›" android:textSize="20sp"
-                  android:textColor="#99FFFFFF"/>
-          </FrameLayout>
-          EOF
-          mkdir -p proj/app/src/main/res/layout
-          cat > proj/app/src/main/res/layout/widget.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:id="@+id/root" android:background="@drawable/dash_bg" android:padding="4dp"
-              android:layout_width="match_parent" android:layout_height="match_parent">
-              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
-                  android:orientation="horizontal" android:gravity="center_vertical">
-                  <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.0">
-                      <ImageView android:id="@+id/tach" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                      <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:layout_gravity="center" android:orientation="vertical" android:gravity="center">
-                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
-                          <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFF1744"
-                              android:format12Hour="hh" android:format24Hour="hh"/>
-                              <TextView android:id="@+id/c1" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                                  android:text=":" android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFAAAAAA"/>
-                          <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="20sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FF00E676"
-                              android:format12Hour="mm" android:format24Hour="mm"/>
-                          </LinearLayout>
-                          <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center">
-                          <TextClock android:id="@+id/ss" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="13sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
-                              android:format12Hour="ss" android:format24Hour="ss"/>
-                          <TextClock android:id="@+id/ap" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textSize="9sp" android:textStyle="bold" android:typeface="monospace" android:textColor="#FFFFFFFF"
-                              android:format12Hour="a" android:format24Hour="a" android:paddingLeft="3dp"/>
-                          </LinearLayout>
-                      </LinearLayout>
-                  </FrameLayout>
-                  <FrameLayout android:id="@+id/dialBox" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.25">
-                      <ImageView android:id="@+id/img" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter"/>
-                      <AnalogClock android:id="@+id/analog" android:layout_width="match_parent" android:layout_height="match_parent"
-                          android:dial="@drawable/w_dial"
-                          android:hand_hour="@drawable/w_hour"
-                          android:hand_minute="@drawable/w_min"/>
-                      <ViewFlipper android:id="@+id/flip" android:layout_width="match_parent" android:layout_height="match_parent"
-                          android:autoStart="true" android:flipInterval="1000">
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="0"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="6"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="12"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="18"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="24"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="30"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="36"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="42"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="48"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="54"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="60"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="66"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="72"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="78"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="84"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="90"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="96"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="102"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="108"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="114"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="120"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="126"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="132"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="138"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="144"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="150"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="156"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="162"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="168"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="174"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="180"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="186"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="192"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="198"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="204"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="210"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="216"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" android:rotation="222"/>
-                      <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/w_needle" android:scaleType="fitCenter" 
+          mkdir -p proj
+          base64 -d <<'B64' | tar xz -C proj
+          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
+          B64
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.5
+      - name: Build (retry on network errors)
+        working-directory: proj
+        run: |
+          for i in 1 2 3 4; do
+            gradle assembleDebug --no-daemon && exit 0
+            echo "Build failed, retry $i after 45s"; sleep 45
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clock3D-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
